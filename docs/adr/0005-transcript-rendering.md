@@ -65,3 +65,16 @@ export interface EditToolDetails {
 
 `marked`（markdown）、`shiki`（高亮）、`lucide-svelte`（icon）、shadcn-svelte 的 `Collapsible`／`Scroll Area`／`Bubble`／`Code Block`／`Select`／`Dialog`。
 `diff` 套件只在需要「自算 diff」時才裝（例如想把 `write` 前後比對）——第一版可以不要。
+
+## 修訂（2026-xx）：串流也直接渲染 markdown
+
+原本寫「先渲染純文字，`text_end` 才轉 markdown」，實測後推翻：
+
+- 純文字會把 `**粗體**`、`` `src/lib/rpc.svelte.ts` `` 連記號一起印出來（截圖對照 PI TUI 與 DSH 差很多），
+  而且**歷史訊息本來就是 markdown 純字串**，不渲染等於整段對話都在看記號。
+- 改成一邊串流一邊渲染，靠 `src/lib/markdown.ts` 的整段字快取（上限 120 筆）撐住效能：
+  同一段文字只有長度變了才重算，實測打字感沒有差。
+- 一律過 `DOMPurify.sanitize` 再進 `{@html}`（內容是模型產生的）。
+- 行內程式碼給深色小方塊（`.markdown :not(pre) > code`，`foreground 9%` 底 + 細邊框），
+  這是「指令／路徑要一眼看出來」的主要手段，比照 DSH。
+- `shiki` 高亮仍未做，整段程式碼目前只是深底等寬字；要做的時候照原規則（展開才計算＋快取）。
