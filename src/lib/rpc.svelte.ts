@@ -25,7 +25,21 @@ export type ContextUsage = {
   percent: number | null;
 };
 
-export type RpcStartInfo = { pid: number; bin: string; cwd: string };
+export type RpcStartInfo = { pid: number; bin: string; cwd: string; tier: Tier };
+
+/** 權限三段（ADR-0003） */
+export type Tier = "readonly" | "confirm" | "full";
+
+/** pi 來的 extension_ui_request，要等使用者回答 */
+export type PendingUi = {
+  id: string;
+  method: "select" | "confirm" | "input" | "editor";
+  title: string;
+  message?: string;
+  options?: string[];
+  placeholder?: string;
+  timeout?: number;
+};
 
 function blocksToText(content: unknown): { text: string; thinking: string; images: number } {
   if (typeof content === "string") {
@@ -69,23 +83,26 @@ class RpcStore {
   error = $state<string | null>(null);
   stderr = $state<string[]>([]);
   statusText = $state<string | null>(null);
+  tier = $state<Tier>("confirm");
+  pending = $state<PendingUi | null>(null);
 
   #unlisten: UnlistenFn[] = [];
   #seq = 0;
   #requestSeq = 0;
 
   /** 綁定工作區並開一個新的 pi 會話（會先收掉舊的）。 */
-  async start(cwd: string): Promise<void> {
+  async start(cwd: string, tier: Tier = this.tier): Promise<void> {
     await this.stop();
     this.#reset();
     // 先掛 listener 再啟動，否則會漏掉開頭的事件
     await this.#listen();
     try {
-      const info = await invoke<RpcStartInfo>("rpc_start", { cwd });
+      const info = await invoke<RpcStartInfo>("rpc_start", { cwd, tier });
       this.running = true;
       this.pid = info.pid;
       this.bin = info.bin;
       this.cwd = info.cwd;
+      this.tier = info.tier;
       await this.request("get_state");
     } catch (e) {
       this.error = e instanceof Error ? e.message : String(e);
@@ -93,6 +110,32 @@ class RpcStore {
       await this.#unlistenAll();
       throw e;
     }
+  }
+
+  /** 換權限（不重啟 pi：extension 每次 tool_call 都重讀 gate.json）。 */
+  async setTier(tier: Tier): Promise<void> {
+    const previous = this.tier;
+    this.tier = tier;
+    try {
+      await invoke("rpc_set_tier", { tier });
+    } catch (e) {
+      this.tier = previous;
+      this.error = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  /** 回覆 extension_ui_request（select／input 用 value，confirm 用 confirmed，null 就是取消）。 */
+  async answer(value: string | null): Promise<void> {
+    const pending = this.pending;
+    if (!pending) return;
+    this.pending = null;
+    const payload: Record<string, unknown> = { type: "extension_ui_response", id: pending.id };
+    if (pending.method === "confirm") {
+      payload.confirmed = value !== null && value !== "否";
+    } else {
+      payload.value = value;
+    }
+    await invoke("rpc_send", { line: JSON.stringify(payload) });
   }
 
   async stop(): Promise<void> {
@@ -354,6 +397,22 @@ class RpcStore {
 
   #onExtensionUi(record: RpcRecord): void {
     const method = typeof record.method === "string" ? record.method : "";
+    if (method === "select" || method === "confirm" || method === "input" || method === "editor") {
+      const id = typeof record.id === "string" ? record.id : "";
+      if (!id) return;
+      this.pending = {
+        id,
+        method,
+        title: typeof record.title === "string" ? record.title : "需要你的決定",
+        message: typeof record.message === "string" ? record.message : undefined,
+        options: Array.isArray(record.options)
+          ? (record.options as unknown[]).filter((o): o is string => typeof o === "string")
+          : undefined,
+        placeholder: typeof record.placeholder === "string" ? record.placeholder : undefined,
+        timeout: typeof record.timeout === "number" ? record.timeout : undefined,
+      };
+      return;
+    }
     // pi 的 setStatus 會帶 ANSI 顏色碼，GUI 裡要拔掉才不會看到 ESC 亂碼
     const raw =
       method === "notify"

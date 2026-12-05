@@ -39,7 +39,8 @@ pub fn run() {
             rpc::rpc_start,
             rpc::rpc_send,
             rpc::rpc_stop,
-            rpc::rpc_pid
+            rpc::rpc_pid,
+            rpc::rpc_set_tier
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

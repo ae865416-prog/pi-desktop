@@ -35,6 +35,7 @@ pub struct RpcStartInfo {
     pub pid: u32,
     pub bin: String,
     pub cwd: String,
+    pub tier: String,
 }
 
 #[derive(Serialize, Clone)]
@@ -49,6 +50,94 @@ enum RecordPayload {
 #[derive(Serialize, Clone)]
 struct ExitPayload {
     code: Option<i32>,
+}
+
+/// 權限三段（ADR-0003）：readonly／confirm／full。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tier {
+    ReadOnly,
+    Confirm,
+    Full,
+}
+
+impl Tier {
+    pub fn parse(raw: Option<&str>) -> Self {
+        match raw.unwrap_or("confirm").trim().to_ascii_lowercase().as_str() {
+            "readonly" | "read-only" | "read_only" => Tier::ReadOnly,
+            "full" | "all" | "unrestricted" => Tier::Full,
+            _ => Tier::Confirm,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Tier::ReadOnly => "readonly",
+            Tier::Confirm => "confirm",
+            Tier::Full => "full",
+        }
+    }
+}
+
+/// 這次要掛上的 gate extension 設定。
+#[derive(Clone, Debug)]
+pub struct GateSetup {
+    /// `extensions/pi-desktop-gate.ts` 的實際路徑
+    pub extension: PathBuf,
+    /// 給 extension 讀的 `gate.json`（GUI 每次改權限就重寫）
+    pub gate_file: PathBuf,
+    pub tier: Tier,
+}
+
+/// 找 gate extension：環境變數 > dev 的 repo 路徑 > 執行檔旁邊（打包後）。
+fn resolve_gate_extension(app: &AppHandle) -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("PI_DESKTOP_GATE_PATH") {
+        let path = PathBuf::from(p);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    let dev = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("extensions")
+        .join("pi-desktop-gate.ts");
+    if dev.is_file() {
+        return Some(dev);
+    }
+    use tauri::Manager;
+    if let Ok(dir) = app.path().resource_dir() {
+        for rel in ["extensions/pi-desktop-gate.ts", "pi-desktop-gate.ts"] {
+            let candidate = dir.join(rel);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn gate_file_path(app: &AppHandle) -> Result<PathBuf, String> {
+    use tauri::Manager;
+    app.path()
+        .app_config_dir()
+        .map(|dir| dir.join("gate.json"))
+        .map_err(|e| format!("拿不到設定目錄：{e}"))
+}
+
+fn write_gate_tier(path: &Path, tier: Tier) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("建立設定目錄失敗：{e}"))?;
+    }
+    let body = format!("{{\n  \"tier\": \"{}\"\n}}\n", tier.as_str());
+    std::fs::write(path, body).map_err(|e| format!("寫入 gate.json 失敗：{e}"))
+}
+
+/// 只改權限檔，不動已經在跑的 pi（下一個 tool call 就生效）。
+#[tauri::command]
+pub fn rpc_set_tier(app: AppHandle, tier: String) -> Result<String, String> {
+    let tier = Tier::parse(Some(&tier));
+    let path = gate_file_path(&app)?;
+    write_gate_tier(&path, tier)?;
+    Ok(tier.as_str().to_string())
 }
 
 /// 找 pi 執行檔：環境變數 > Windows 的 `%USERPROFILE%\.bun\bin\pi.exe` > PATH 上的 `pi`。
@@ -75,6 +164,7 @@ pub(crate) fn build_pi_command(
     cwd: &Path,
     session: Option<&str>,
     extra_args: &[String],
+    gate: Option<&GateSetup>,
 ) -> Command {
     let mut cmd = Command::new(bin);
     cmd.arg("--mode").arg("rpc");
@@ -82,6 +172,15 @@ pub(crate) fn build_pi_command(
         if !session.trim().is_empty() {
             cmd.arg("--session").arg(session);
         }
+    }
+    if let Some(gate) = gate {
+        cmd.arg("-e").arg(&gate.extension);
+        // 唯讀模式連工具宣告都收斂到 read（gate 再擋一層，ADR-0009）
+        if gate.tier == Tier::ReadOnly {
+            cmd.arg("--tools").arg("read");
+        }
+        cmd.env("PI_DESKTOP_WORKSPACE", cwd);
+        cmd.env("PI_DESKTOP_GATE_FILE", &gate.gate_file);
     }
     for arg in extra_args {
         cmd.arg(arg);
@@ -108,11 +207,25 @@ pub fn rpc_start(
     cwd: String,
     session: Option<String>,
     extra_args: Option<Vec<String>>,
+    tier: Option<String>,
 ) -> Result<RpcStartInfo, String> {
     let cwd_path = PathBuf::from(&cwd);
     if !cwd_path.is_dir() {
         return Err(format!("工作區不是資料夾：{cwd}"));
     }
+
+    // 權限檔先寫好，extension 啟動後第一次 tool_call 就會讀到
+    let wanted_tier = Tier::parse(tier.as_deref());
+    let extension = resolve_gate_extension(&app).ok_or_else(|| {
+        "找不到 extensions/pi-desktop-gate.ts，無法套用權限限制".to_string()
+    })?;
+    let gate_file = gate_file_path(&app)?;
+    write_gate_tier(&gate_file, wanted_tier)?;
+    let gate = GateSetup {
+        extension,
+        gate_file,
+        tier: wanted_tier,
+    };
 
     // 先把舊的收掉（同一個視窗只跑一個 pi）
     {
@@ -126,7 +239,7 @@ pub fn rpc_start(
     let bin = resolve_pi_bin();
     let extra = extra_args.unwrap_or_default();
     let mut child = {
-        let mut cmd = build_pi_command(&bin, &cwd_path, session.as_deref(), &extra);
+        let mut cmd = build_pi_command(&bin, &cwd_path, session.as_deref(), &extra, Some(&gate));
         cmd.spawn()
             .map_err(|e| format!("啟動 pi 失敗（{bin}）：{e}"))?
     };
@@ -153,7 +266,12 @@ pub fn rpc_start(
         *guard = Some(RpcSession { child, stdin, pid });
     }
 
-    Ok(RpcStartInfo { pid, bin, cwd })
+    Ok(RpcStartInfo {
+        pid,
+        bin,
+        cwd,
+        tier: wanted_tier.as_str().to_string(),
+    })
 }
 
 /// 寫一行命令進 pi 的 stdin（會自動補 `\n`）。
@@ -294,7 +412,7 @@ mod tests {
     fn spawn_pi_and_get_state() {
         let bin = resolve_pi_bin();
         let cwd = std::env::temp_dir();
-        let mut child = build_pi_command(&bin, &cwd, None, &[])
+        let mut child = build_pi_command(&bin, &cwd, None, &[], None)
             .spawn()
             .expect("spawn pi");
         let mut stdin = child.stdin.take().expect("stdin");
@@ -329,5 +447,61 @@ mod tests {
         let value = found.expect("等不到 get_state 的 response");
         assert_eq!(value["success"], serde_json::Value::Bool(true));
         assert!(value["data"]["sessionId"].is_string(), "sessionId 應該存在");
+    }
+
+    /// gate 參數要真的進到命令列與環境變數（ADR-0009 的掛載方式）。
+    #[test]
+    fn gate_args_are_wired() {
+        let cwd = std::env::temp_dir();
+        let gate = GateSetup {
+            extension: PathBuf::from("C:/x/extensions/pi-desktop-gate.ts"),
+            gate_file: PathBuf::from("C:/x/gate.json"),
+            tier: Tier::ReadOnly,
+        };
+        let cmd = build_pi_command("pi", &cwd, None, &[], Some(&gate));
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            vec![
+                "--mode",
+                "rpc",
+                "-e",
+                "C:/x/extensions/pi-desktop-gate.ts",
+                "--tools",
+                "read"
+            ]
+        );
+        let envs: Vec<(String, String)> = cmd
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.unwrap_or_default().to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+        assert!(envs.iter().any(|(k, _)| k == "PI_DESKTOP_WORKSPACE"));
+        assert!(envs.iter().any(|(k, _)| k == "PI_DESKTOP_GATE_FILE"));
+
+        // confirm／full 不加 --tools
+        for tier in [Tier::Confirm, Tier::Full] {
+            let cmd = build_pi_command("pi", &cwd, None, &[], Some(&GateSetup { tier, ..gate.clone() }));
+            let args: Vec<String> = cmd
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            assert!(!args.iter().any(|a| a == "--tools"), "{tier:?} 不該有 --tools");
+        }
+    }
+
+    #[test]
+    fn tier_parse_falls_back_to_confirm() {
+        assert_eq!(Tier::parse(None), Tier::Confirm);
+        assert_eq!(Tier::parse(Some("bogus")), Tier::Confirm);
+        assert_eq!(Tier::parse(Some("readonly")), Tier::ReadOnly);
+        assert_eq!(Tier::parse(Some("FULL")), Tier::Full);
     }
 }
