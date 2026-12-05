@@ -7,6 +7,7 @@
   import RotateCw from "@lucide/svelte/icons/rotate-cw";
   import X from "@lucide/svelte/icons/x";
   import { mountMerge, mountViewer, type MountedViewer } from "$lib/codemirror.js";
+  import { gitChanges } from "$lib/gitChanges.svelte.js";
   import { rightPane, type PreviewPage } from "$lib/rightPane.svelte.js";
   import { settings } from "$lib/settings.svelte.js";
 
@@ -118,13 +119,19 @@
     return `${bytes} B`;
   }
 
-  const title = $derived(
-    rightPane.tab === "diff"
-      ? (rightPane.diff?.path ?? "")
-      : rightPane.tab === "browser"
-        ? (rightPane.preview?.path ?? "")
-        : (rightPane.file?.path ?? ""),
-  );
+  /** 變更清單的代號顏色（M 一般、A 新增、D 刪除、? 未追蹤） */
+  function codeTone(code: string): string {
+    if (code.includes("D")) return "text-destructive";
+    if (code.includes("?") || code.includes("A")) return "text-foreground";
+    return "text-muted-foreground";
+  }
+
+  const title = $derived.by(() => {
+    if (rightPane.tab === "diff") return rightPane.diff?.path ?? "";
+    if (rightPane.tab === "browser") return rightPane.preview?.path ?? "";
+    if (rightPane.tab === "changes") return "";
+    return rightPane.file?.path ?? "";
+  });
 </script>
 
 <!-- 右欄：文件／diff／瀏覽器（ADR-0006） -->
@@ -174,6 +181,23 @@
       >
         瀏覽器
       </button>
+      <button
+        type="button"
+        class="flex items-center gap-1 rounded px-2 py-1 transition-colors {rightPane.tab ===
+        'changes'
+          ? 'bg-background text-foreground shadow-sm'
+          : 'text-muted-foreground hover:text-foreground'}"
+        title="這個工作區改過的檔案（點一筆直接看 diff）"
+        onclick={() => {
+          rightPane.tab = "changes";
+          void gitChanges.refresh();
+        }}
+      >
+        更變
+        {#if gitChanges.count > 0}
+          <span class="text-[10px] tabular-nums opacity-70">{gitChanges.count}</span>
+        {/if}
+      </button>
     </div>
 
     {#if rightPane.tab === "file"}
@@ -185,6 +209,16 @@
         disabled={!rightPane.file}
       >
         <RefreshCw class="size-3.5" />
+      </button>
+    {:else if rightPane.tab === "changes"}
+      <button
+        type="button"
+        class="ml-auto rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40"
+        title="重新整理變更清單"
+        onclick={() => void gitChanges.refresh()}
+        disabled={gitChanges.loading}
+      >
+        <RefreshCw class="size-3.5 {gitChanges.loading ? 'animate-spin' : ''}" />
       </button>
     {/if}
     <button
@@ -313,7 +347,33 @@
   {/if}
 
   <div class="relative min-h-0 flex-1 overflow-hidden">
-    {#if rightPane.tab === "browser"}
+    {#if rightPane.tab === "changes"}
+      {#if gitChanges.notRepo}
+        <div class="p-3 text-xs text-muted-foreground">不是 git 工作區 沒有變更可看</div>
+      {:else if gitChanges.error}
+        <div class="p-3 text-xs break-words text-destructive">{gitChanges.error}</div>
+      {:else if gitChanges.count === 0}
+        <div class="p-3 text-xs text-muted-foreground">
+          {gitChanges.loading ? "讀取中…" : "乾淨 沒有變更"}
+        </div>
+      {:else}
+        <div class="absolute inset-0 space-y-0.5 overflow-y-auto p-1.5 text-xs">
+          {#each gitChanges.entries as entry (entry.path)}
+            <button
+              type="button"
+              class="flex w-full items-baseline gap-2 rounded px-1.5 py-1 text-left transition-colors hover:bg-muted"
+              title={`${entry.path}${entry.staged ? "（已 staged）" : ""}`}
+              onclick={() => void gitChanges.openDiff(entry.path)}
+            >
+              <span class="w-6 shrink-0 font-mono text-[10px] {codeTone(entry.code)}">
+                {entry.code}
+              </span>
+              <span class="truncate">{entry.path}</span>
+            </button>
+          {/each}
+        </div>
+      {/if}
+    {:else if rightPane.tab === "browser"}
       {#if rightPane.previewLoading}
         <div class="p-3 text-xs text-muted-foreground">載入中…</div>
       {:else if srcdoc}

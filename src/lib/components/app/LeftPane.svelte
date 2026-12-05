@@ -12,7 +12,7 @@
   const workspace = $derived(settings.workspace);
   let busy = $state(false);
 
-  // 換工作區、或一輪對話跑完就重抓變更清單（agent 改完檔會自動現形）
+  // 換工作區、或一輪對話跑完就重抓變更清單（右欄「更變」的筆數靠它）
   $effect(() => {
     void settings.workspace;
     void rpc.cwd;
@@ -20,11 +20,12 @@
     void gitChanges.refresh();
   });
 
-  function codeTone(code: string): string {
-    if (code.includes("D")) return "text-destructive";
-    if (code.includes("?") || code.includes("A")) return "text-foreground";
-    return "text-muted-foreground";
-  }
+  // 工作區一換就重掃那條路徑下的 pi 會話（不用等 pi 啟動）
+  $effect(() => {
+    void settings.workspace;
+    void rpc.cwd;
+    void rpc.loadSessions();
+  });
 
   async function pickWorkspace(): Promise<void> {
     const picked = await open({ directory: true, multiple: false, title: "選擇工作區資料夾" });
@@ -55,6 +56,30 @@
       busy = false;
     }
   }
+
+  /** 接續舊會話：pi 會自己把歷史讀回來 */
+  async function resumeSession(path: string): Promise<void> {
+    if (!workspace || busy) return;
+    busy = true;
+    try {
+      await rpc.openSession(path);
+    } catch {
+      /* rpc.error 已經有訊息 */
+    } finally {
+      busy = false;
+    }
+  }
+
+  function relativeTime(ms: number): string {
+    const diff = Date.now() - ms;
+    const minute = 60_000;
+    if (diff < minute) return "剛剛";
+    if (diff < 60 * minute) return `${Math.floor(diff / minute)} 分前`;
+    if (diff < 24 * 60 * minute) return `${Math.floor(diff / (60 * minute))} 小時前`;
+    const days = Math.floor(diff / (24 * 60 * minute));
+    if (days < 30) return `${days} 天前`;
+    return new Date(ms).toLocaleDateString("zh-TW");
+  }
 </script>
 
 <aside
@@ -84,66 +109,47 @@
 
     <div class="rounded-lg border border-sidebar-border p-2 text-xs">
       <div class="flex items-center justify-between">
-        <span class="font-medium">pi 進程</span>
-        <span class="text-muted-foreground">{rpc.pid ?? "未啟動"}</span>
-      </div>
-      <div class="mt-1 truncate text-muted-foreground" title={rpc.bin ?? ""}>
-        {rpc.bin ?? "—"}
-      </div>
-      <div class="mt-1 truncate text-muted-foreground" title={rpc.sessionId ?? ""}>
-        session {rpc.sessionId?.slice(0, 8) ?? "—"}
-      </div>
-      <Button
-        size="sm"
-        variant={rpc.running ? "destructive" : "outline"}
-        class="mt-2 w-full"
-        disabled={!workspace || busy}
-        onclick={() => void toggleRunning()}
-      >
-        {#if rpc.running}
-          <Square class="size-3.5" />
-          停止 pi
-        {:else}
-          <Play class="size-3.5" />
-          啟動 pi
-        {/if}
-      </Button>
-    </div>
-
-    <div class="rounded-lg border border-sidebar-border p-2 text-xs">
-      <div class="flex items-center justify-between">
-        <span class="font-medium">變更</span>
+        <span class="font-medium">會話</span>
         <button
           type="button"
-          class="rounded p-0.5 text-muted-foreground hover:text-foreground disabled:opacity-50"
-          aria-label="重新整理變更清單"
-          title="重新整理 git status"
-          disabled={gitChanges.loading}
-          onclick={() => void gitChanges.refresh()}
+          class="flex items-center gap-1 rounded p-0.5 text-muted-foreground hover:text-foreground disabled:opacity-50"
+          aria-label="重新整理會話清單"
+          title="重掃這個路徑下的 pi 會話"
+          disabled={rpc.sessionsLoading}
+          onclick={() => void rpc.loadSessions()}
         >
-          <RefreshCw class="size-3 {gitChanges.loading ? 'animate-spin' : ''}" />
+          {#if rpc.sessions.length}
+            <span class="text-[10px]">{rpc.sessions.length}</span>
+          {/if}
+          <RefreshCw class="size-3 {rpc.sessionsLoading ? 'animate-spin' : ''}" />
         </button>
       </div>
-      {#if gitChanges.notRepo}
-        <div class="mt-1 text-muted-foreground">不是 git 工作區 沒有變更可看</div>
-      {:else if gitChanges.error}
-        <div class="mt-1 break-words text-destructive">{gitChanges.error}</div>
-      {:else if gitChanges.count === 0}
-        <div class="mt-1 text-muted-foreground">
-          {gitChanges.loading ? "讀取中…" : "乾淨 沒有變更"}
-        </div>
+      {#if rpc.sessionsError}
+        <div class="mt-1 break-words text-destructive">{rpc.sessionsError}</div>
+      {:else if !workspace}
+        <div class="mt-1 text-muted-foreground">先選一個工作區</div>
+      {:else if rpc.sessionsLoading && rpc.sessions.length === 0}
+        <div class="mt-1 text-muted-foreground">讀取中…</div>
+      {:else if rpc.sessions.length === 0}
+        <div class="mt-1 text-muted-foreground">這個路徑還沒有 pi 會話</div>
       {:else}
         <div class="mt-1 max-h-52 space-y-0.5 overflow-y-auto">
-          {#each gitChanges.entries as entry (entry.path)}
+          {#each rpc.sessions as session (session.path)}
             <button
               type="button"
-              class="flex w-full items-baseline gap-1.5 rounded px-1 py-0.5 text-left hover:bg-sidebar-accent"
-              aria-label={`查看 ${entry.path} 的 diff`}
-              title={`${entry.path}${entry.staged ? "（已 staged）" : ""}`}
-              onclick={() => void gitChanges.openDiff(entry.path)}
+              class="flex w-full items-baseline gap-1.5 rounded px-1 py-0.5 text-left hover:bg-sidebar-accent {session.path ===
+              rpc.sessionPath
+                ? 'text-foreground'
+                : 'text-muted-foreground'}"
+              aria-label={`接續會話 ${session.title}`}
+              title={`${session.path}\n${session.cwd}`}
+              disabled={busy}
+              onclick={() => void resumeSession(session.path)}
             >
-              <span class="shrink-0 font-mono text-[10px] {codeTone(entry.code)}">{entry.code}</span>
-              <span class="truncate">{entry.path}</span>
+              <span class="truncate">{session.title || session.id.slice(0, 8)}</span>
+              <span class="ml-auto shrink-0 text-[10px] opacity-70">
+                {relativeTime(session.updated_ms)}
+              </span>
             </button>
           {/each}
         </div>
@@ -164,5 +170,36 @@
         {/each}
       </div>
     {/if}
+  </div>
+
+  <!-- pi 進程：壓在最左下角，小小的就好 -->
+  <div class="shrink-0 border-t border-sidebar-border px-2 py-1 text-[10px] leading-tight">
+    <div class="flex items-center gap-1">
+      <span
+        class="size-1.5 shrink-0 rounded-full {rpc.running
+          ? 'bg-emerald-500'
+          : 'bg-muted-foreground/40'}"
+      ></span>
+      <span class="shrink-0 text-muted-foreground">pi</span>
+      <span class="truncate tabular-nums text-muted-foreground/80">{rpc.pid ?? "未啟動"}</span>
+      <button
+        type="button"
+        class="ml-auto shrink-0 rounded p-0.5 text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground disabled:opacity-40"
+        aria-label={rpc.running ? "停止 pi" : "啟動 pi"}
+        title={rpc.running ? "停止 pi" : "啟動 pi"}
+        disabled={!workspace || busy}
+        onclick={() => void toggleRunning()}
+      >
+        {#if rpc.running}
+          <Square class="size-2.5" />
+        {:else}
+          <Play class="size-2.5" />
+        {/if}
+      </button>
+    </div>
+    <div class="truncate text-muted-foreground/60" title={rpc.bin ?? ""}>{rpc.bin ?? "—"}</div>
+    <div class="truncate text-muted-foreground/60" title={rpc.sessionId ?? ""}>
+      session {rpc.sessionId?.slice(0, 8) ?? "—"}
+    </div>
   </div>
 </aside>

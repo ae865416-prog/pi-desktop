@@ -18,16 +18,16 @@ type Stored = {
 };
 
 /** 右欄分頁（ADR-0006：狀態放前端 store，重開還原）；瀏覽器分頁的網址不還原 */
-export type RightPaneTab = "file" | "diff" | "browser";
+export type RightPaneTab = "file" | "diff" | "browser" | "changes";
 
 const KEY = "pi-desktop:settings";
 /** 預設思考強度：低，省 token */
 export const DEFAULT_THINKING_LEVEL = "low";
 export const DEFAULT_RIGHT_PANE_OPEN = true;
-/** 右欄寬度（rem）：ADR-0006 的級距，可拖到 20–28rem */
+/** 右欄寬度（rem）：拖曳範圍放很大，才能把中間壓小把 diff 全部看完 */
 export const DEFAULT_RIGHT_PANE_WIDTH = 24;
-export const MIN_RIGHT_PANE_WIDTH = 20;
-export const MAX_RIGHT_PANE_WIDTH = 28;
+export const MIN_RIGHT_PANE_WIDTH = 14;
+export const MAX_RIGHT_PANE_WIDTH = 120;
 
 const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
