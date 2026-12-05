@@ -17,7 +17,18 @@ export type ChatItem = {
   toolName?: string;
   toolCallId?: string;
   toolState?: "running" | "done" | "error";
+  /** tool 的呼叫參數（`tool_execution_start.args`），右欄要靠它找檔案路徑 */
+  toolArgs?: Record<string, unknown>;
+  /** tool 跑完的細節（`tool_execution_end.result.details`，edit 會帶 patch／diff） */
+  toolDetails?: ToolDetails;
   images: number;
+};
+
+/** pi `edit` 工具的 details（實測長這樣）：`{ diff, patch, firstChangedLine }` */
+export type ToolDetails = {
+  patch?: string;
+  diff?: string;
+  firstChangedLine?: number;
 };
 
 export type ContextUsage = {
@@ -64,6 +75,19 @@ export type PendingUi = {
   placeholder?: string;
   timeout?: number;
 };
+
+function toRecord(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  return value as Record<string, unknown>;
+}
+
+function toToolDetails(raw: Record<string, unknown>): ToolDetails {
+  const details: ToolDetails = {};
+  if (typeof raw.patch === "string") details.patch = raw.patch;
+  if (typeof raw.diff === "string") details.diff = raw.diff;
+  if (typeof raw.firstChangedLine === "number") details.firstChangedLine = raw.firstChangedLine;
+  return details;
+}
 
 function blocksToText(content: unknown): { text: string; thinking: string; images: number } {
   if (typeof content === "string") {
@@ -492,6 +516,7 @@ class RpcStore {
         toolName,
         toolCallId: typeof record.toolCallId === "string" ? record.toolCallId : undefined,
         toolState: "running",
+        toolArgs: toRecord(record.args) ?? undefined,
         images: 0,
       },
     ];
@@ -499,11 +524,17 @@ class RpcStore {
 
   #onToolEnd(record: RpcRecord): void {
     const callId = typeof record.toolCallId === "string" ? record.toolCallId : null;
+    const result = toRecord(record.result);
+    const details = toRecord(result?.details);
     for (let i = this.items.length - 1; i >= 0; i--) {
       const item = this.items[i];
       if (item.role !== "tool" || item.toolState !== "running") continue;
       if (callId && item.toolCallId && item.toolCallId !== callId) continue;
-      item.toolState = record.isError === true ? "error" : "done";
+      if (record.isError === true) item.toolState = "error";
+      else item.toolState = "done";
+      if (details) item.toolDetails = toToolDetails(details);
+      const parsed = blocksToText(result?.content);
+      if (parsed.text) item.text = parsed.text;
       return;
     }
   }

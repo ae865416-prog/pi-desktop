@@ -12,12 +12,21 @@ type Stored = {
   model?: ModelRef | null;
   thinkingLevel?: string;
   rightPaneOpen?: boolean;
+  rightPaneTab?: RightPaneTab;
+  rightPaneWidth?: number;
 };
+
+/** 右欄分頁（ADR-0006：狀態放前端 store，重開還原） */
+export type RightPaneTab = "file" | "diff";
 
 const KEY = "pi-desktop:settings";
 /** 預設思考強度：低，省 token */
 export const DEFAULT_THINKING_LEVEL = "low";
 export const DEFAULT_RIGHT_PANE_OPEN = true;
+/** 右欄寬度（rem）：ADR-0006 的級距，可拖到 20–28rem */
+export const DEFAULT_RIGHT_PANE_WIDTH = 24;
+export const MIN_RIGHT_PANE_WIDTH = 20;
+export const MAX_RIGHT_PANE_WIDTH = 28;
 
 const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
@@ -41,6 +50,11 @@ function readStored(): Stored {
           : null,
       thinkingLevel,
       rightPaneOpen: typeof data.rightPaneOpen === "boolean" ? data.rightPaneOpen : undefined,
+      rightPaneTab: data.rightPaneTab === "diff" || data.rightPaneTab === "file" ? data.rightPaneTab : undefined,
+      rightPaneWidth:
+        typeof data.rightPaneWidth === "number" && Number.isFinite(data.rightPaneWidth)
+          ? clampWidth(data.rightPaneWidth)
+          : undefined,
     };
   } catch {
     return {};
@@ -51,12 +65,16 @@ class SettingsStore {
   model = $state<ModelRef | null>(null);
   thinkingLevel = $state<string>(DEFAULT_THINKING_LEVEL);
   rightPaneOpen = $state<boolean>(DEFAULT_RIGHT_PANE_OPEN);
+  rightPaneTab = $state<RightPaneTab>("file");
+  rightPaneWidth = $state<number>(DEFAULT_RIGHT_PANE_WIDTH);
 
   constructor() {
     const stored = readStored();
     this.model = stored.model ?? null;
     this.thinkingLevel = stored.thinkingLevel ?? DEFAULT_THINKING_LEVEL;
     this.rightPaneOpen = stored.rightPaneOpen ?? DEFAULT_RIGHT_PANE_OPEN;
+    this.rightPaneTab = stored.rightPaneTab ?? "file";
+    this.rightPaneWidth = stored.rightPaneWidth ?? DEFAULT_RIGHT_PANE_WIDTH;
   }
 
   /** 記住使用者選的模型（下次開會話會自動套回去）。 */
@@ -80,11 +98,27 @@ class SettingsStore {
     this.#persist();
   }
 
+  setRightPaneTab(tab: RightPaneTab): void {
+    if (this.rightPaneTab === tab) return;
+    this.rightPaneTab = tab;
+    this.#persist();
+  }
+
+  /** 拖曳右欄：只收 rem 數字，超出範圍自動夾住 */
+  setRightPaneWidth(rem: number): void {
+    const width = clampWidth(rem);
+    if (this.rightPaneWidth === width) return;
+    this.rightPaneWidth = width;
+    this.#persist();
+  }
+
   #persist(): void {
     const body: Stored = {
       model: this.model,
       thinkingLevel: this.thinkingLevel,
       rightPaneOpen: this.rightPaneOpen,
+      rightPaneTab: this.rightPaneTab,
+      rightPaneWidth: this.rightPaneWidth,
     };
     try {
       globalThis.localStorage?.setItem(KEY, JSON.stringify(body));
@@ -92,6 +126,12 @@ class SettingsStore {
       /* 沒有 localStorage 就只活在這一次 */
     }
   }
+}
+
+/** `20–28rem` 之間，四捨五入到 0.5rem，避免拖出怪數字 */
+function clampWidth(rem: number): number {
+  const clamped = Math.min(MAX_RIGHT_PANE_WIDTH, Math.max(MIN_RIGHT_PANE_WIDTH, rem));
+  return Math.round(clamped * 2) / 2;
 }
 
 export const settings = new SettingsStore();

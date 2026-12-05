@@ -1,3 +1,4 @@
+mod files;
 mod rpc;
 mod window_state;
 
@@ -47,7 +48,8 @@ pub fn run() {
             rpc::rpc_send,
             rpc::rpc_stop,
             rpc::rpc_pid,
-            rpc::rpc_set_tier
+            rpc::rpc_set_tier,
+            files::read_workspace_file
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -60,3 +60,6 @@ desktop.ini
 !.vscode/extensions.json
 *.swp
 *~
+
+# 驗收腳本的暫存產出（內容含本機路徑，不進版控）
+scripts/.probe-*.json

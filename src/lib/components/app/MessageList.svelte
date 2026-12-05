@@ -1,9 +1,23 @@
 <script lang="ts">
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
+  import FileDiff from "@lucide/svelte/icons/file-diff";
   import * as Collapsible from "$lib/components/ui/collapsible/index.js";
-  import { rpc } from "$lib/rpc.svelte.js";
+  import { patchStat } from "$lib/diff.js";
+  import { rightPane } from "$lib/rightPane.svelte.js";
+  import { rpc, type ChatItem } from "$lib/rpc.svelte.js";
 
   let openThinking = $state(true);
+
+  /** 工具卡上顯示的路徑：優先取 args.path，沒有就不顯示 */
+  function toolPath(item: ChatItem): string | null {
+    const raw = item.toolArgs?.path ?? item.toolArgs?.file_path;
+    return typeof raw === "string" ? raw : null;
+  }
+
+  /** 工作區內的檔案才值得點開（bash 的 command 不算） */
+  function canOpen(item: ChatItem): boolean {
+    return Boolean(item.toolDetails?.patch) || toolPath(item) !== null;
+  }
 </script>
 
 <div class="min-h-0 flex-1 overflow-y-auto selectable px-4 py-3 text-sm">
@@ -28,19 +42,44 @@
           </div>
         </div>
       {:else if item.role === "tool"}
-        <div class="flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-xs">
+        {@const path = toolPath(item)}
+        {@const stat = patchStat(item.toolDetails?.patch)}
+        <button
+          type="button"
+          class="flex w-full items-center gap-2 rounded-lg border border-border px-3 py-2 text-left text-xs transition-colors {canOpen(
+            item,
+          )
+            ? 'hover:border-ring/60 hover:bg-muted/50'
+            : 'cursor-default'}"
+          disabled={!canOpen(item)}
+          title={canOpen(item) ? "在右欄開啟" : "這個工具沒有可檢視的檔案"}
+          onclick={() => void rightPane.openTool(item)}
+        >
           <span
-            class="size-1.5 rounded-full {item.toolState === 'running'
+            class="size-1.5 shrink-0 rounded-full {item.toolState === 'running'
               ? 'bg-diff-add animate-pulse'
               : item.toolState === 'error'
                 ? 'bg-diff-del'
                 : 'bg-muted-foreground'}"
           ></span>
-          <span class="font-mono">{item.toolName}</span>
-          <span class="text-muted-foreground">
-            {item.toolState === "running" ? "執行中" : item.toolState === "error" ? "失敗" : "完成"}
-          </span>
-        </div>
+          <span class="shrink-0 font-mono">{item.toolName}</span>
+          {#if path}
+            <span class="truncate text-muted-foreground" title={path}>{path}</span>
+          {/if}
+          {#if stat}
+            <span class="ml-auto shrink-0 font-mono">
+              <span class="text-diff-add">+{stat.added}</span>
+              <span class="text-diff-del">−{stat.removed}</span>
+            </span>
+          {:else}
+            <span class="ml-auto shrink-0 text-muted-foreground">
+              {item.toolState === "running" ? "執行中" : item.toolState === "error" ? "失敗" : "完成"}
+            </span>
+          {/if}
+          {#if canOpen(item)}
+            <FileDiff class="size-3.5 shrink-0 text-muted-foreground" />
+          {/if}
+        </button>
       {:else if item.role === "assistant"}
         <div class="space-y-2">
           {#if item.thinking}
