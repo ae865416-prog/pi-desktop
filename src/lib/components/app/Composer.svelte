@@ -1,8 +1,12 @@
 <script lang="ts">
   import Send from "@lucide/svelte/icons/send";
+  import Check from "@lucide/svelte/icons/check";
+  import ChevronUp from "@lucide/svelte/icons/chevron-up";
+  import Search from "@lucide/svelte/icons/search";
   import { onMount } from "svelte";
   import { Button } from "$lib/components/ui/button/index.js";
   import * as Select from "$lib/components/ui/select/index.js";
+  import PopoverPanel from "$lib/components/app/PopoverPanel.svelte";
   import { rpc, type SlashCommand, type Tier } from "$lib/rpc.svelte.js";
   import { settings } from "$lib/settings.svelte.js";
 
@@ -37,6 +41,7 @@
     { name: "new", description: "開一個新會話", source: "client" },
     { name: "stop", description: "中止目前這一轪", source: "client" },
     { name: "name", description: "命名目前會話（/name 名稱）", source: "client" },
+    { name: "reload", description: "重載 extension／skill／設定（重開 pi 接續同一個會話）", source: "client" },
   ];
 
   /** 選單值用 `provider::id`，才不會撞名 */
@@ -90,6 +95,7 @@
         else if (name === "new") await rpc.newSession();
         else if (name === "stop") await rpc.stopRun();
         else if (name === "name") await rpc.nameSession(rest);
+        else if (name === "reload") await rpc.reloadRuntime();
         return;
       }
     }
@@ -170,14 +176,57 @@
     return "";
   });
 
+  function formatPercent(value: number | null | undefined): string {
+    if (value === null || value === undefined) return "—";
+    return `${value.toFixed(value >= 99.95 ? 0 : 1)}%`;
+  }
+
+  function formatCost(value: number | null | undefined): string {
+    if (value === null || value === undefined) return "—";
+    return `$${value.toFixed(4)}`;
+  }
+
+  function formatSpeed(value: number | null | undefined): string {
+    if (value === null || value === undefined) return "—";
+    return `${value.toFixed(value >= 10 ? 0 : 1)} tok/s`;
+  }
+
+  /** 目前模型的顯示名（清單裡有就用 name，沒有就退回 id） */
+  const modelLabel = $derived(rpc.currentModelInfo?.name ?? rpc.model ?? "模型");
+
+  // 對話框底排的控制項：不要邊框，只有滑鼠移到上面才浮出底色（跟參考畫面一樣）
+  const ghostSelect =
+    "h-6 gap-0.5 border-0 bg-transparent px-1.5 text-[11px] shadow-none hover:bg-muted/60 dark:bg-transparent dark:hover:bg-muted/60";
+  /** 底排那些可點開的小格子 */
+  const ghostChip =
+    "flex items-center gap-1 rounded-md px-1.5 py-0.5 tabular-nums transition-colors hover:bg-muted/60 hover:text-foreground";
+
+  /** 模型選單裡的搜尋字串（模型很多，跟參考畫面一樣可以邊打邊篩） */
+  let modelFilter = $state("");
+  const filteredModels = $derived.by(() => {
+    const query = modelFilter.trim().toLowerCase();
+    if (!query) return rpc.models;
+    return rpc.models.filter(
+      (model) =>
+        model.name.toLowerCase().includes(query) || model.id.toLowerCase().includes(query),
+    );
+  });
+
+  /** 上下文還剩多少可以塞 */
+  const remainingTokens = $derived.by(() => {
+    const usage = rpc.contextUsage;
+    if (!usage?.tokens || !usage.contextWindow) return null;
+    return Math.max(0, usage.contextWindow - usage.tokens);
+  });
+
   // 模型清單是 App.svelte 開場就抓的；這裡只是保險（例如熱更新後 store 被重建）
   onMount(() => {
     if (!rpc.models.length) void rpc.loadModels();
   });
 </script>
 
-<div class="shrink-0 border-t border-border p-3">
-  <div class="rounded-lg border border-input bg-card p-2">
+<div class="shrink-0 p-3">
+  <div class="rounded-2xl bg-muted/50 p-2.5 transition-colors focus-within:bg-muted/70">
     {#if rpc.pending}
       <div class="mb-2 rounded-md border border-primary/40 bg-primary/5 p-2 text-xs">
         <div class="font-medium whitespace-pre-wrap">{rpc.pending.title}</div>
@@ -263,7 +312,7 @@
       >
         <Select.Trigger
           size="sm"
-          class="h-6 gap-0.5 px-1.5 text-[11px]"
+          class={ghostSelect}
           title={tierOptions.find((option) => option.value === rpc.tier)?.hint ?? "權限"}
         >
           {tierLabel(rpc.tier)}
@@ -279,70 +328,160 @@
           {/each}
         </Select.Content>
       </Select.Root>
-      <span class="flex items-center gap-1">
-        <span class="h-1 w-16 overflow-hidden rounded-full bg-muted">
-          <span
-            class="block h-full bg-primary"
-            style="width: {Math.min(100, rpc.contextUsage?.percent ?? 0)}%"
-          ></span>
-        </span>
-        上下文 {formatTokens(rpc.contextUsage?.tokens)} / {formatTokens(
-          rpc.contextUsage?.contextWindow,
-        )}
-      </span>
-      {#if rpc.turn > 0}
-        <span class="flex items-center gap-1 tabular-nums" title="第幾輪／這一輪第幾個動作">
-          <span>第 {rpc.turn} 輪</span>
-          <span>· 第 {rpc.step} 步</span>
-          {#if elapsedLabel}
-            <span>· {elapsedLabel}</span>
-          {/if}
-        </span>
-      {/if}
+      <!-- 上下文：點開看用量明細 -->
+      <PopoverPanel width="w-72">
+        {#snippet trigger(toggle)}
+          <button
+            type="button"
+            class={ghostChip}
+            title="上下文用量（點開看明細）"
+            onclick={toggle}
+          >
+            <span class="h-1 w-12 overflow-hidden rounded-full bg-muted">
+              <span
+                class="block h-full bg-primary"
+                style="width: {Math.min(100, rpc.contextUsage?.percent ?? 0)}%"
+              ></span>
+            </span>
+            上下文 {formatTokens(rpc.contextUsage?.tokens)}
+          </button>
+        {/snippet}
+        <div class="space-y-1 p-2">
+          <div class="mb-1.5 font-medium text-foreground">上下文用量</div>
+          {@render statRow("已用", formatTokens(rpc.contextUsage?.tokens))}
+          {@render statRow("視窗大小", formatTokens(rpc.contextUsage?.contextWindow))}
+          {@render statRow("還剩", formatTokens(remainingTokens))}
+          {@render statRow("使用率", formatPercent(rpc.contextUsage?.percent))}
+          <div class="border-t border-border/60 pt-1.5 text-[10px] leading-relaxed text-muted-foreground">
+            滿了 pi 會自己壓縮，也可以手動 <span class="font-mono">/compact</span>
+          </div>
+        </div>
+      </PopoverPanel>
+
+      <!-- 輪次／動作 -->
+      <PopoverPanel width="w-64">
+        {#snippet trigger(toggle)}
+          <button type="button" class={ghostChip} title="第幾輪、這一輪第幾個動作（點開看明細）" onclick={toggle}>
+            {rpc.turn} 輪 · {rpc.step} 步
+          </button>
+        {/snippet}
+        <div class="space-y-1 p-2">
+          <div class="mb-1.5 font-medium text-foreground">這一輪</div>
+          {@render statRow("輪數", String(rpc.turn))}
+          {@render statRow("目前第幾步", String(rpc.step))}
+          {@render statRow("耗時", elapsedLabel || "—")}
+          <div class="mt-2 mb-1.5 font-medium text-foreground">整個會話</div>
+          {@render statRow("你的訊息", String(rpc.stats?.userMessages ?? "—"))}
+          {@render statRow("pi 的回覆", String(rpc.stats?.assistantMessages ?? "—"))}
+          {@render statRow("工具呼叫", String(rpc.stats?.toolCalls ?? "—"))}
+          {@render statRow("成本", formatCost(rpc.stats?.cost))}
+        </div>
+      </PopoverPanel>
+
+      <!-- 速度 -->
+      <PopoverPanel width="w-64">
+        {#snippet trigger(toggle)}
+          <button type="button" class={ghostChip} title="輸出速度（點開看明細）" onclick={toggle}>
+            {formatSpeed(rpc.tokensPerSecond)}
+          </button>
+        {/snippet}
+        <div class="space-y-1 p-2">
+          <div class="mb-1.5 font-medium text-foreground">輸出速度</div>
+          {@render statRow("這一輪", formatSpeed(rpc.tokensPerSecond))}
+          {@render statRow("已跑", rpc.runStartedAt === null ? (elapsedLabel || "—") : elapsedLabel)}
+          {@render statRow("累計輸出", formatTokens(rpc.stats?.tokens.output))}
+          <div class="border-t border-border/60 pt-1.5 text-[10px] leading-relaxed text-muted-foreground">
+            跑的時候每 0.4 秒更新一次
+          </div>
+        </div>
+      </PopoverPanel>
+
+      <!-- 緩存命中 -->
+      <PopoverPanel width="w-64">
+        {#snippet trigger(toggle)}
+          <button type="button" class={ghostChip} title="提示詞快取命中率（點開看明細）" onclick={toggle}>
+            緩存命中 {formatPercent(rpc.cacheHitPercent)}
+          </button>
+        {/snippet}
+        <div class="space-y-1 p-2">
+          <div class="mb-1.5 font-medium text-foreground">提示詞快取</div>
+          {@render statRow("命中率", formatPercent(rpc.cacheHitPercent))}
+          {@render statRow("讀到快取", formatTokens(rpc.stats?.tokens.cacheRead))}
+          {@render statRow("新寫快取", formatTokens(rpc.stats?.tokens.cacheWrite))}
+          {@render statRow("沒命中", formatTokens(rpc.stats?.tokens.input))}
+          {@render statRow("總計", formatTokens(rpc.stats?.tokens.total))}
+        </div>
+      </PopoverPanel>
+
       <div class="ml-auto flex items-center gap-1.5">
         {#if rpc.models.length}
-          <Select.Root
-            type="single"
-            value={modelKey}
-            onValueChange={(value) => {
-              if (typeof value === "string") onModelChange(value);
-            }}
-          >
-            <Select.Trigger
-              size="sm"
-              class="h-6 max-w-40 gap-0.5 px-1.5 text-[11px]"
-              title={rpc.model ?? "切換模型"}
-            >
-              <span class="truncate">{rpc.model ?? "模型"}</span>
-            </Select.Trigger>
-            <Select.Content>
-              {#each rpc.models as model (`${model.provider}::${model.id}`)}
-                <Select.Item value={`${model.provider}::${model.id}`} label={model.name}>
-                  {model.name}
-                </Select.Item>
-              {/each}
-            </Select.Content>
-          </Select.Root>
-        {/if}
-        {#if levels.length > 1}
-          <Select.Root
-            type="single"
-            value={thinkingValue}
-            onValueChange={(value) => {
-              if (typeof value === "string") void rpc.setThinkingLevel(value);
-            }}
-          >
-            <Select.Trigger size="sm" class="h-6 gap-0.5 px-1.5 text-[11px]" title="思考強度">
-              {thinkingLabels[thinkingValue] ?? thinkingValue}
-            </Select.Trigger>
-            <Select.Content>
-              {#each levels as level (level)}
-                <Select.Item value={level} label={thinkingLabels[level] ?? level}>
-                  {thinkingLabels[level] ?? level}
-                </Select.Item>
-              {/each}
-            </Select.Content>
-          </Select.Root>
+          <!-- 模型＋思考檔位：同一顆按鈕，展開後左邊選模型、右邊選思考 -->
+          <PopoverPanel align="right" width="w-[26rem]">
+            {#snippet trigger(toggle)}
+              <button
+                type="button"
+                class="flex h-6 max-w-56 items-center gap-1 rounded-md px-1.5 text-[11px] transition-colors hover:bg-muted/60"
+                title="模型與思考檔位"
+                onclick={toggle}
+              >
+                <span class="truncate">{modelLabel}</span>
+                <span class="shrink-0 text-muted-foreground">
+                  {thinkingLabels[thinkingValue] ?? thinkingValue}
+                </span>
+                <ChevronUp class="size-3 shrink-0 opacity-60" />
+              </button>
+            {/snippet}
+            <div class="flex h-72">
+              <div class="flex min-w-0 flex-1 flex-col border-r border-border/60">
+                <div class="flex items-center gap-1 border-b border-border/60 px-2 py-1.5">
+                  <Search class="size-3 shrink-0 text-muted-foreground" />
+                  <input
+                    class="min-w-0 flex-1 bg-transparent text-[11px] outline-none placeholder:text-muted-foreground"
+                    placeholder="搜尋模型"
+                    bind:value={modelFilter}
+                  />
+                </div>
+                <div class="min-h-0 flex-1 overflow-y-auto p-1">
+                  {#each filteredModels as model (`${model.provider}::${model.id}`)}
+                    {@const key = `${model.provider}::${model.id}`}
+                    <button
+                      type="button"
+                      class="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-[11px] transition-colors hover:bg-muted/60 {key ===
+                      modelKey
+                        ? 'text-foreground'
+                        : 'text-muted-foreground'}"
+                      onclick={() => onModelChange(key)}
+                    >
+                      <Check class="size-3 shrink-0 {key === modelKey ? 'opacity-100' : 'opacity-0'}" />
+                      <span class="truncate">{model.name}</span>
+                      <span class="ml-auto shrink-0 text-[10px] opacity-60">{model.provider}</span>
+                    </button>
+                  {/each}
+                  {#if filteredModels.length === 0}
+                    <div class="px-2 py-4 text-center text-[11px] text-muted-foreground">找不到模型</div>
+                  {/if}
+                </div>
+              </div>
+              <div class="flex w-32 flex-col">
+                <div class="border-b border-border/60 px-2 py-1.5 text-[11px] text-muted-foreground">思考檔位</div>
+                <div class="min-h-0 flex-1 overflow-y-auto p-1">
+                  {#each levels as level (level)}
+                    <button
+                      type="button"
+                      class="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-[11px] transition-colors hover:bg-muted/60 {level ===
+                      thinkingValue
+                        ? 'text-foreground'
+                        : 'text-muted-foreground'}"
+                      onclick={() => void rpc.setThinkingLevel(level)}
+                    >
+                      <Check class="size-3 shrink-0 {level === thinkingValue ? 'opacity-100' : 'opacity-0'}" />
+                      <span class="truncate">{thinkingLabels[level] ?? level}</span>
+                    </button>
+                  {/each}
+                </div>
+              </div>
+            </div>
+          </PopoverPanel>
         {/if}
         <Button
           size="sm"
@@ -356,3 +495,11 @@
     </div>
   </div>
 </div>
+
+<!-- 明細列：左標籤右數值（上面那些小格子點開後用） -->
+{#snippet statRow(label: string, value: string)}
+  <div class="flex items-baseline justify-between gap-3">
+    <span class="text-muted-foreground">{label}</span>
+    <span class="tabular-nums text-foreground">{value}</span>
+  </div>
+{/snippet}

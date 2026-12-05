@@ -6,7 +6,7 @@
   import { settings } from "$lib/settings.svelte.js";
 </script>
 
-<main class="flex min-h-0 min-w-0 flex-1 flex-col">
+<main class="flex min-h-0 min-w-0 flex-1 flex-col bg-sidebar">
   <header class="flex h-11 shrink-0 items-center gap-2 border-b border-border px-3">
     <span class="truncate text-sm font-medium">新會話</span>
     <span class="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
