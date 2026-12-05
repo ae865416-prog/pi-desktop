@@ -52,3 +52,18 @@
 - patch 解析不出 hunk（`sides.parsed === false`）就退回 `<pre>` 原文，不硬塞進 MergeView。
 - 寬度可拖（左邊界 handle）：`settings.rightPaneWidth`，夾在 20–28rem、0.5rem 級距；分頁記在 `settings.rightPaneTab`，兩者都進 `localStorage`。
 - 已知未做：右欄頂端網址列與「最近開啟紀錄」（A 案 `plugin-opener` 還沒接）、`state.json` 仍不存在。
+
+## 修訂（2026-12-05，使用者第二輪定案）：右欄自己有一個「瀏覽器」分頁
+
+原本的「網頁一律丟系統瀏覽器、右欄不開分頁」被使用者推翻一半：**外部網址還是給系統瀏覽器，但 agent 產出的網頁檔要在右欄直接看到畫面**。
+
+- 分頁變成三顆：`文件` / `Diff` / `瀏覽器`（使用者原話是「只要加上［瀏覽器］［文件］這兩個按鈕」，Diff 是既有功能，保留成第三顆，不吃版面）。
+- 網址列 **不記憶任何東西**：重開程式就是空網址＋空狀態（推翻本 ADR 上面「最近開啟紀錄存 `state.json`」那條）。只有一次執行期間的上一頁／下一頁清單放 store（`rightPane.svelte.ts` 的 `#history`），關掉就沒了。
+- 網址列 enter：`http(s)://` → `plugin-opener` 的 `openUrl()`（`opener:default` 已含 `allow-open-url` + `allow-default-urls`，實測可開）；`javascript:`／`file:` 這類 scheme 直接擋掉並提示；其餘字串當工作區相對路徑丟去預覽。
+- 本地網頁檔怎麼渲染：**不能**直接把 iframe `src` 指向 `http://pi-file.localhost/...`。Tauri 的 `register_uri_scheme_protocol` 在 Windows 上會把該協定包成 `http://<scheme>.localhost`，被當成「遠端 origin」→ Tauri 注入的 IPC 一律被 ACL 擋掉（`about:srcdoc` 這種 opaque origin 才是遠端，真的拿不到 IPC）。所以改成：
+  1. Rust command `preview_page(workspace, path)` 回 `{origin, baseUrl, text, size, truncated, path}`；
+  2. 前端把 `<meta charset>` + 強制 CSP + `<base href={baseUrl}>` 塞進 `<head>`，整份丟 `iframe srcdoc`，iframe 掛 `sandbox="allow-scripts allow-forms allow-modals"`；
+  3. 文件自己的相對資源（css／js／圖／字型）才走 `pi-file://` 子資源協定（`src-tauri/src/preview.rs` 的 `handle`），路徑第一段是 base64url 編碼的工作區根、後面是 percent-encoded 相對路徑，一律過 `files::resolve_in_workspace`（逃逸 → 403，> 32MB → 413，`no-store` + `nosniff`）。
+- 文件內的 CSP：`default-src 'none'`；只放行 `img-src`／`style-src`／`font-src`／`media-src`／`script-src` 到 `origin` 與 `unsafe-inline`；`connect-src 'none'`、`frame-src 'none'`、`form-action 'none'`。也就是說頁面能畫、能跑自己的 inline script，但**打不出去也抓不到外部網路**。
+- 入口：訊息裡的工具卡只要路徑是 `.html`／`.htm` 且不是 running，標題就寫「在側邊欄預覽」、圖示換地球；點下去直接切到瀏覽器分頁渲染（`rightPane.openTool` 內分流），其他檔案／patch 行為不變。
+- 尚未做（已知）：參考圖那種多分頁 tab strip（`+` 開新分頁、分頁可關）、`file://` 與 `http://localhost` dev server 的直連預覽（後者要處理 Tauri IPC 注入與 CSP，牽涉較大）。

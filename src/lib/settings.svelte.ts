@@ -16,8 +16,8 @@ type Stored = {
   rightPaneWidth?: number;
 };
 
-/** 右欄分頁（ADR-0006：狀態放前端 store，重開還原） */
-export type RightPaneTab = "file" | "diff";
+/** 右欄分頁（ADR-0006：狀態放前端 store，重開還原）；瀏覽器分頁的網址不還原 */
+export type RightPaneTab = "file" | "diff" | "browser";
 
 const KEY = "pi-desktop:settings";
 /** 預設思考強度：低，省 token */
@@ -50,7 +50,10 @@ function readStored(): Stored {
           : null,
       thinkingLevel,
       rightPaneOpen: typeof data.rightPaneOpen === "boolean" ? data.rightPaneOpen : undefined,
-      rightPaneTab: data.rightPaneTab === "diff" || data.rightPaneTab === "file" ? data.rightPaneTab : undefined,
+      rightPaneTab:
+        data.rightPaneTab === "diff" || data.rightPaneTab === "file" || data.rightPaneTab === "browser"
+          ? data.rightPaneTab
+          : undefined,
       rightPaneWidth:
         typeof data.rightPaneWidth === "number" && Number.isFinite(data.rightPaneWidth)
           ? clampWidth(data.rightPaneWidth)

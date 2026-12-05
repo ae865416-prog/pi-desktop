@@ -3,6 +3,7 @@
  * 實際讀檔走 Rust `read_workspace_file`（有工作區前綴閘門）。
  */
 import { invoke } from "@tauri-apps/api/core";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { parseUnifiedPatch, type DiffSides } from "$lib/diff.js";
 import { rpc, type ChatItem } from "$lib/rpc.svelte.js";
 import { settings, type RightPaneTab } from "$lib/settings.svelte.js";
@@ -24,11 +25,48 @@ export type DiffPayload = {
   sides: DiffSides;
 };
 
+/** Rust `preview_page` 的回傳：網頁檔內容 + 給 iframe srcdoc 用的 base */
+export type PreviewPage = {
+  path: string;
+  text: string;
+  baseUrl: string;
+  origin: string;
+  size: number;
+  truncated: boolean;
+};
+
+/** 看起來像網頁檔就交給右欄瀏覽器（agent 產出的 .html 就是這個入口） */
+export function isWebPage(path: string): boolean {
+  return /\.html?$/i.test(path.trim());
+}
+
 class RightPaneStore {
   file = $state<FileSlice | null>(null);
   diff = $state<DiffPayload | null>(null);
   loading = $state(false);
   error = $state<string | null>(null);
+
+  /** 瀏覽器分頁：只活在這一次，重開程式一定是空的（ADR-0006 修正：不記任何網址） */
+  preview = $state<PreviewPage | null>(null);
+  previewError = $state<string | null>(null);
+  previewLoading = $state(false);
+  /** iframe 重掛用（換 key 就重新載入） */
+  previewNonce = $state(0);
+  /** 網址列內容，不持久化 */
+  addressBar = $state("");
+  /** 網址列下面那行提示（例如「已在系統瀏覽器開啟」） */
+  addressNote = $state<string | null>(null);
+  /** 本次執行期間的預覽紀錄，只給上一頁／下一頁用 */
+  #history = $state<string[]>([]);
+  #cursor = $state(-1);
+
+  get canGoBack(): boolean {
+    return this.#cursor > 0;
+  }
+
+  get canGoForward(): boolean {
+    return this.#cursor >= 0 && this.#cursor < this.#history.length - 1;
+  }
 
   /** 分頁狀態放在 settings，重開程式會沿用上一次看的分頁 */
   get tab(): RightPaneTab {
@@ -46,7 +84,8 @@ class RightPaneStore {
       this.error = "還沒綁定工作區";
       return;
     }
-    if (options.switchTab !== false) this.tab = "file";    this.loading = true;
+    if (options.switchTab !== false) this.tab = "file";
+    this.loading = true;
     this.error = null;
     try {
       const slice = await invoke<FileSlice>("read_workspace_file", { workspace, path });
@@ -59,12 +98,16 @@ class RightPaneStore {
     }
   }
 
-  /** 從工具卡開啟：有 patch 就跳 diff，否則開檔案 */
+  /** 從工具卡開啟：有 patch 就跳 diff，網頁檔就跳瀏覽器，其餘開檔案 */
   async openTool(item: ChatItem): Promise<void> {
     const rawPath = item.toolArgs?.path ?? item.toolArgs?.file_path;
     const path = typeof rawPath === "string" ? rawPath : null;
     const patch = item.toolDetails?.patch;
     settings.toggleRightPane(true);
+    if (path && isWebPage(path) && item.toolState !== "running") {
+      await this.openPreview(path);
+      return;
+    }
     if (patch) {
       const sides = parseUnifiedPatch(patch);
       this.diff = { path: path ?? "（未知檔案）", patch, sides };
@@ -83,6 +126,76 @@ class RightPaneStore {
   async reload(): Promise<void> {
     if (!this.file) return;
     await this.openFile(this.file.path, { switchTab: false });
+  }
+
+  /** 在右欄瀏覽器裡渲染工作區的網頁檔（agent 寫完 HTML 就點這個） */
+  async openPreview(path: string, options: { record?: boolean } = {}): Promise<void> {
+    const workspace = rpc.cwd;
+    if (!workspace) {
+      this.previewError = "還沒綁定工作區";
+      return;
+    }
+    settings.toggleRightPane(true);
+    this.tab = "browser";
+    this.previewLoading = true;
+    this.previewError = null;
+    try {
+      const page = await invoke<PreviewPage>("preview_page", { workspace, path });
+      this.preview = page;
+      this.previewNonce += 1;
+      this.addressBar = page.path;
+      this.addressNote = null;
+      if (options.record !== false) this.#pushHistory(page.path);
+    } catch (e) {
+      this.preview = null;
+      this.previewError = e instanceof Error ? e.message : String(e);
+    } finally {
+      this.previewLoading = false;
+    }
+  }
+
+  /** 網址列 enter：http(s) 交給系統瀏覽器，其餘當工作區路徑預覽 */
+  async openAddress(): Promise<void> {
+    const raw = this.addressBar.trim();
+    if (!raw) return;
+    this.addressNote = null;
+    if (/^https?:\/\//i.test(raw)) {
+      try {
+        await openUrl(raw);
+        this.addressNote = "已在系統瀏覽器開啟";
+        this.addressBar = "";
+      } catch (e) {
+        this.addressNote = `開不起來：${e instanceof Error ? e.message : String(e)}`;
+      }
+      return;
+    }
+    if (/^[a-z][a-z0-9+.-]*:/i.test(raw)) {
+      this.addressNote = "只支援 http(s) 網址或工作區內的檔案路徑";
+      return;
+    }
+    await this.openPreview(raw);
+  }
+
+  reloadPreview(): void {
+    if (!this.preview) return;
+    this.previewNonce += 1;
+  }
+
+  back(): void {
+    if (!this.canGoBack) return;
+    this.#cursor -= 1;
+    void this.openPreview(this.#history[this.#cursor], { record: false });
+  }
+
+  forward(): void {
+    if (!this.canGoForward) return;
+    this.#cursor += 1;
+    void this.openPreview(this.#history[this.#cursor], { record: false });
+  }
+
+  #pushHistory(path: string): void {
+    this.#history = [...this.#history.slice(0, this.#cursor + 1), path];
+    this.#cursor = this.#history.length - 1;
   }
 
   close(): void {

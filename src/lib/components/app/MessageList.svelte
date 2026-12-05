@@ -1,9 +1,10 @@
 <script lang="ts">
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
   import FileDiff from "@lucide/svelte/icons/file-diff";
+  import Globe from "@lucide/svelte/icons/globe";
   import * as Collapsible from "$lib/components/ui/collapsible/index.js";
   import { patchStat } from "$lib/diff.js";
-  import { rightPane } from "$lib/rightPane.svelte.js";
+  import { isWebPage, rightPane } from "$lib/rightPane.svelte.js";
   import { rpc, type ChatItem } from "$lib/rpc.svelte.js";
 
   let openThinking = $state(true);
@@ -17,6 +18,17 @@
   /** 工作區內的檔案才值得點開（bash 的 command 不算） */
   function canOpen(item: ChatItem): boolean {
     return Boolean(item.toolDetails?.patch) || toolPath(item) !== null;
+  }
+
+  /** agent 寫好的 .html：卡片上直接標「在側邊欄預覽」，點了看看實際畫面 */
+  function previewable(item: ChatItem): boolean {
+    const path = toolPath(item);
+    return Boolean(path && isWebPage(path) && item.toolState !== "running");
+  }
+
+  function openTitle(item: ChatItem): string {
+    if (previewable(item)) return "在側邊欄預覽";
+    return canOpen(item) ? "在右欄開啟" : "這個工具沒有可檢視的檔案";
   }
 </script>
 
@@ -52,7 +64,7 @@
             ? 'hover:border-ring/60 hover:bg-muted/50'
             : 'cursor-default'}"
           disabled={!canOpen(item)}
-          title={canOpen(item) ? "在右欄開啟" : "這個工具沒有可檢視的檔案"}
+          title={openTitle(item)}
           onclick={() => void rightPane.openTool(item)}
         >
           <span
@@ -65,6 +77,9 @@
           <span class="shrink-0 font-mono">{item.toolName}</span>
           {#if path}
             <span class="truncate text-muted-foreground" title={path}>{path}</span>
+            {#if previewable(item)}
+              <span class="shrink-0 text-[10px] text-muted-foreground">在側邊欄預覽</span>
+            {/if}
           {/if}
           {#if stat}
             <span class="ml-auto shrink-0 font-mono">
@@ -77,7 +92,11 @@
             </span>
           {/if}
           {#if canOpen(item)}
-            <FileDiff class="size-3.5 shrink-0 text-muted-foreground" />
+            {#if previewable(item)}
+              <Globe class="size-3.5 shrink-0 text-muted-foreground" />
+            {:else}
+              <FileDiff class="size-3.5 shrink-0 text-muted-foreground" />
+            {/if}
           {/if}
         </button>
       {:else if item.role === "assistant"}

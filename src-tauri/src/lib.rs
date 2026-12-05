@@ -1,4 +1,5 @@
 mod files;
+mod preview;
 mod rpc;
 mod window_state;
 
@@ -42,6 +43,8 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(rpc::RpcState::default())
         .manage(window_state::WindowStateStore::default())
+        // 右欄瀏覽器只餵子資源，文件本身走 iframe srcdoc（理由見 preview.rs 開頭）
+        .register_uri_scheme_protocol("pi-file", preview::handle)
         .invoke_handler(tauri::generate_handler![
             ping,
             rpc::rpc_start,
@@ -49,7 +52,8 @@ pub fn run() {
             rpc::rpc_stop,
             rpc::rpc_pid,
             rpc::rpc_set_tier,
-            files::read_workspace_file
+            files::read_workspace_file,
+            preview::preview_page
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

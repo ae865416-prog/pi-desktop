@@ -1,8 +1,12 @@
 <script lang="ts">
+  import ArrowUpRight from "@lucide/svelte/icons/arrow-up-right";
+  import ChevronLeft from "@lucide/svelte/icons/chevron-left";
+  import ChevronRight from "@lucide/svelte/icons/chevron-right";
+  import PanelRightClose from "@lucide/svelte/icons/panel-right-close";
   import RefreshCw from "@lucide/svelte/icons/refresh-cw";
-  import X from "@lucide/svelte/icons/x";
+  import RotateCw from "@lucide/svelte/icons/rotate-cw";
   import { mountMerge, mountViewer, type MountedViewer } from "$lib/codemirror.js";
-  import { rightPane } from "$lib/rightPane.svelte.js";
+  import { rightPane, type PreviewPage } from "$lib/rightPane.svelte.js";
   import { settings } from "$lib/settings.svelte.js";
 
   /** CodeMirror 掛載點：內容一變就把舊實例收掉重掛（唯讀，不用同步狀態） */
@@ -14,6 +18,39 @@
       ? rightPane.diff.patch
       : null,
   );
+
+  /**
+   * 預覽頁要跑在 `srcdoc` 裡，文件 URL 變成 `about:srcdoc`（Tauri 當遠端 origin，
+   * IPC 一律被 ACL 擋掉）；相對資源靠 `<base href>` 指回 `pi-file://` 子資源協定，
+   * CSP 再把對外網路切掉。細節見 `src-tauri/src/preview.rs` 開頭。
+   */
+  function buildSrcdoc(page: PreviewPage): string {
+    const { origin, baseUrl, text } = page;
+    const csp = [
+      "default-src 'none'",
+      `img-src ${origin} data: blob:`,
+      `style-src 'unsafe-inline' ${origin}`,
+      `font-src ${origin} data:`,
+      `media-src ${origin} data: blob:`,
+      `script-src 'unsafe-inline' ${origin}`,
+      "connect-src 'none'",
+      "frame-src 'none'",
+      "form-action 'none'",
+      `base-uri ${origin}`,
+    ].join("; ");
+    const head =
+      `<meta charset="utf-8">` +
+      `<meta http-equiv="Content-Security-Policy" content="${csp}">` +
+      `<base href="${baseUrl}">`;
+
+    if (/<head[^>]*>/i.test(text)) return text.replace(/<head[^>]*>/i, (match) => `${match}${head}`);
+    if (/<html[^>]*>/i.test(text)) {
+      return text.replace(/<html[^>]*>/i, (match) => `${match}<head>${head}</head>`);
+    }
+    return `<!doctype html><html><head>${head}</head><body>${text}</body></html>`;
+  }
+
+  const srcdoc = $derived(rightPane.preview ? buildSrcdoc(rightPane.preview) : null);
 
   $effect(() => {
     const element = host;
@@ -57,8 +94,7 @@
     event.preventDefault();
     const target = event.currentTarget as HTMLElement;
     target.setPointerCapture(event.pointerId);
-    const rem = (window.innerWidth - event.clientX) / 16;
-    settings.setRightPaneWidth(rem);
+    settings.setRightPaneWidth((window.innerWidth - event.clientX) / 16);
 
     const move = (e: PointerEvent) => settings.setRightPaneWidth((window.innerWidth - e.clientX) / 16);
     const up = () => {
@@ -70,6 +106,11 @@
     target.addEventListener("pointerup", up);
   }
 
+  function submitAddress(event: SubmitEvent): void {
+    event.preventDefault();
+    void rightPane.openAddress();
+  }
+
   function formatSize(bytes: number): string {
     if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
     if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -77,11 +118,15 @@
   }
 
   const title = $derived(
-    rightPane.tab === "diff" ? (rightPane.diff?.path ?? "") : (rightPane.file?.path ?? ""),
+    rightPane.tab === "diff"
+      ? (rightPane.diff?.path ?? "")
+      : rightPane.tab === "browser"
+        ? (rightPane.preview?.path ?? "")
+        : (rightPane.file?.path ?? ""),
   );
 </script>
 
-<!-- 右欄：檔案／diff 唯讀檢視（ADR-0006） -->
+<!-- 右欄：文件／diff／瀏覽器（ADR-0006） -->
 <aside
   class="relative flex min-h-0 shrink-0 flex-col border-l border-border bg-card text-card-foreground"
   style="width: {settings.rightPaneWidth}rem"
@@ -104,7 +149,7 @@
           : 'text-muted-foreground hover:text-foreground'}"
         onclick={() => (rightPane.tab = "file")}
       >
-        檔案
+        文件
       </button>
       <button
         type="button"
@@ -119,28 +164,91 @@
           <span class="text-diff-del">−{rightPane.diff.sides.removed}</span>
         {/if}
       </button>
+      <button
+        type="button"
+        class="rounded px-2 py-1 transition-colors {rightPane.tab === 'browser'
+          ? 'bg-background text-foreground shadow-sm'
+          : 'text-muted-foreground hover:text-foreground'}"
+        onclick={() => (rightPane.tab = "browser")}
+      >
+        瀏覽器
+      </button>
     </div>
 
+    {#if rightPane.tab === "file"}
+      <button
+        type="button"
+        class="ml-auto rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40"
+        title="重新載入檔案"
+        onclick={() => void rightPane.reload()}
+        disabled={!rightPane.file}
+      >
+        <RefreshCw class="size-3.5" />
+      </button>
+    {/if}
     <button
       type="button"
-      class="ml-auto rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40"
-      title="重新載入"
-      onclick={() => void rightPane.reload()}
-      disabled={!rightPane.file}
-    >
-      <RefreshCw class="size-3.5" />
-    </button>
-    <button
-      type="button"
-      class="rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-      title="收合檢視器"
+      class="rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground {rightPane.tab ===
+      'browser'
+        ? ''
+        : 'ml-auto'}"
+      title="收起側欄"
       onclick={() => rightPane.close()}
     >
-      <X class="size-3.5" />
+      <PanelRightClose class="size-3.5" />
     </button>
   </div>
 
-  {#if title}
+  {#if rightPane.tab === "browser"}
+    <form
+      class="flex h-10 shrink-0 items-center gap-0.5 border-b border-border px-1.5"
+      onsubmit={submitAddress}
+    >
+      <button
+        type="button"
+        class="rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-30"
+        title="上一頁"
+        disabled={!rightPane.canGoBack}
+        onclick={() => rightPane.back()}
+      >
+        <ChevronLeft class="size-3.5" />
+      </button>
+      <button
+        type="button"
+        class="rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-30"
+        title="下一頁"
+        disabled={!rightPane.canGoForward}
+        onclick={() => rightPane.forward()}
+      >
+        <ChevronRight class="size-3.5" />
+      </button>
+      <button
+        type="button"
+        class="rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-30"
+        title="重新載入"
+        disabled={!rightPane.preview}
+        onclick={() => rightPane.reloadPreview()}
+      >
+        <RotateCw class="size-3.5" />
+      </button>
+      <input
+        bind:value={rightPane.addressBar}
+        class="min-w-0 flex-1 rounded-md border border-input bg-background px-2 py-1 font-mono text-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring"
+        placeholder="輸入 HTTP(S) 地址（系統瀏覽器開）或工作區檔案路徑"
+        spellcheck="false"
+        autocomplete="off"
+      />
+      <button
+        type="submit"
+        class="rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+        title="開啟"
+      >
+        <ArrowUpRight class="size-3.5" />
+      </button>
+    </form>
+  {/if}
+
+  {#if title && rightPane.tab !== "browser"}
     <div class="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5 text-xs">
       <span class="truncate font-mono" title={title}>{title}</span>
       {#if rightPane.tab === "file" && rightPane.file}
@@ -155,13 +263,23 @@
     </div>
   {/if}
 
-  {#if rightPane.error}
+  {#if rightPane.tab === "browser" && (rightPane.addressNote || rightPane.previewError)}
+    <div
+      class="shrink-0 border-b px-3 py-1.5 text-xs {rightPane.previewError
+        ? 'border-destructive/40 text-destructive'
+        : 'border-border text-muted-foreground'}"
+    >
+      {rightPane.previewError ?? rightPane.addressNote}
+    </div>
+  {/if}
+
+  {#if rightPane.error && rightPane.tab !== "browser"}
     <div class="border-b border-destructive/40 px-3 py-2 text-xs text-destructive">
       {rightPane.error}
     </div>
   {/if}
 
-  {#if rightPane.loading}
+  {#if rightPane.loading && rightPane.tab === "file"}
     <div class="px-3 py-2 text-xs text-muted-foreground">載入中…</div>
   {/if}
 
@@ -177,11 +295,36 @@
     <div class="border-b border-border px-3 py-2 text-xs text-muted-foreground">
       只顯示變更區段（含 context），左舊右新。
     </div>
+  {:else if rightPane.tab === "browser" && rightPane.preview}
+    <div class="border-b border-border px-3 py-1.5 text-xs text-muted-foreground">
+      {rightPane.preview.path} · {formatSize(rightPane.preview.size)}
+      {#if rightPane.preview.truncated}（已截斷）{/if}
+    </div>
   {/if}
 
   <div class="relative min-h-0 flex-1 overflow-hidden">
-    {#if plainPatch}
-      <pre class="selectable absolute inset-0 overflow-auto p-3 font-mono text-xs whitespace-pre-wrap text-muted-foreground">{plainPatch}</pre>
+    {#if rightPane.tab === "browser"}
+      {#if rightPane.previewLoading}
+        <div class="p-3 text-xs text-muted-foreground">載入中…</div>
+      {:else if srcdoc}
+        {#key rightPane.previewNonce}
+          <iframe
+            title={rightPane.preview?.path ?? "預覽"}
+            class="absolute inset-0 size-full border-0 bg-white"
+            sandbox="allow-scripts allow-forms allow-modals"
+            srcdoc={srcdoc}
+          ></iframe>
+        {/key}
+      {:else}
+        <div class="flex h-full items-center justify-center p-6 text-center text-xs text-muted-foreground">
+          輸入 HTTP(S) 地址開始瀏覽（會用系統瀏覽器開）；
+          <br />
+          或點訊息裡 agent 產出的 .html 檔案，在這裡直接看內容。
+        </div>
+      {/if}
+    {:else if plainPatch}
+      <pre
+        class="selectable absolute inset-0 overflow-auto p-3 font-mono text-xs whitespace-pre-wrap text-muted-foreground">{plainPatch}</pre>
     {:else if (rightPane.tab === "file" && rightPane.file) || (rightPane.tab === "diff" && rightPane.diff)}
       <div class="absolute inset-0" bind:this={host}></div>
     {:else}
