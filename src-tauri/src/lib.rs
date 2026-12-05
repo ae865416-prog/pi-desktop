@@ -3,6 +3,7 @@ mod git;
 mod models;
 mod preview;
 mod rpc;
+mod sessions;
 mod window_state;
 
 use tauri::Manager;
@@ -96,6 +97,7 @@ pub fn run() {
             files::read_workspace_file,
             git::git_changes,
             git::git_diff,
+            sessions::list_sessions,
             models::probe_models,
             preview::preview_page
         ])

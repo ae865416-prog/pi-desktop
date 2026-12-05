@@ -37,6 +37,32 @@ export type ContextUsage = {
   percent: number | null;
 };
 
+/** `get_session_stats` 的完整統計（底排那些小格子點開看的內容） */
+export type SessionStats = {
+  userMessages: number;
+  assistantMessages: number;
+  toolCalls: number;
+  tokens: {
+    input: number;
+    output: number;
+    cacheRead: number;
+    cacheWrite: number;
+    total: number;
+  };
+  cost: number | null;
+};
+
+/** 左欄會話清單的一筆（Rust `list_sessions` 直接掃 pi 的 sessions 目錄） */
+export type PiSession = {
+  /** `.jsonl` 完整路徑 */
+  path: string;
+  id: string;
+  title: string;
+  updated_ms: number;
+  size: number;
+  cwd: string;
+};
+
 export type RpcStartInfo = { pid: number; bin: string; cwd: string; tier: Tier };
 
 /** 權限三段（ADR-0003） */
@@ -176,6 +202,18 @@ class RpcStore {
   streaming = $state(false);
   items = $state<ChatItem[]>([]);
   contextUsage = $state<ContextUsage | null>(null);
+  /** token 明細／工具次數／成本（`get_session_stats`） */
+  stats = $state<SessionStats | null>(null);
+  /** 這一輪的輸出速度（tok/s）；跑的時候即時算，跑完保留最後一次 */
+  tokensPerSecond = $state<number | null>(null);
+  /** 這個工作區的 pi 會話清單 */
+  sessions = $state<PiSession[]>([]);
+  sessionsLoading = $state(false);
+  sessionsError = $state<string | null>(null);
+  /** 現在接續的是哪一個會話檔（`pi --session`） */
+  sessionPath = $state<string | null>(null);
+  /** pi 自己回報的會話檔路徑（`get_state.sessionFile`）：`/reload` 要靠它接續 */
+  sessionFile = $state<string | null>(null);
   /** 第幾輪（使用者送出第幾次） */
   turn = $state(0);
   /** 這一輪的第幾個動作（助理訊息 + 工具呼叫） */
@@ -191,6 +229,8 @@ class RpcStore {
   pending = $state<PendingUi | null>(null);
 
   #unlisten: UnlistenFn[] = [];
+  /** 這一輪剛開始時累積的 output token（算速度用） */
+  #outputAtRunStart = 0;
   #seq = 0;
   #requestSeq = 0;
   /** 這次會話已經套過思考強度／模型偏好了嗎 */
@@ -219,29 +259,85 @@ class RpcStore {
     return this.thinkingLevels.length ? this.thinkingLevels : ["off", "low", "medium", "high"];
   }
 
-  /** 綁定工作區並開一個新的 pi 會話（會先收掉舊的）。 */
-  async start(cwd: string, tier: Tier = this.tier): Promise<void> {
+  /** 快取命中率：cacheRead 佔（input + cacheRead）的比例，對應參考畫面的「緩存命中」 */
+  get cacheHitPercent(): number | null {
+    const tokens = this.stats?.tokens;
+    if (!tokens) return null;
+    const total = tokens.input + tokens.cacheRead;
+    if (total <= 0) return null;
+    return (tokens.cacheRead / total) * 100;
+  }
+
+  /** 綁定工作區並開一個新的 pi 會話（會先收掉舊的）。`session` 給路徑就是接續舊會話。 */
+  async start(cwd: string, tier: Tier = this.tier, session?: string): Promise<void> {
     await this.stop();
     this.#reset();
     // 先掛 listener 再啟動，否則會漏掉開頭的事件
     await this.#listen();
     try {
-      const info = await invoke<RpcStartInfo>("rpc_start", { cwd, tier });
+      const info = await invoke<RpcStartInfo>("rpc_start", {
+        cwd,
+        tier,
+        session: session ?? null,
+      });
       this.running = true;
       this.pid = info.pid;
       this.bin = info.bin;
       this.cwd = info.cwd;
       this.tier = info.tier;
+      this.sessionPath = session ?? null;
       await this.request("get_state");
+      // 接續舊會話時 pi 不會重播歷史，要自己把訊息抓回來
+      await this.request("get_messages");
       await this.request("get_available_models");
       await this.request("get_available_thinking_levels");
       await this.request("get_commands");
+      void this.request("get_session_stats").catch(() => {});
     } catch (e) {
       this.error = e instanceof Error ? e.message : String(e);
       this.running = false;
       await this.#unlistenAll();
       throw e;
     }
+  }
+
+  /** 讀這個工作區的 pi 會話清單（Rust 直接掃 `~/.pi/agent/sessions/--<路徑>--`） */
+  async loadSessions(): Promise<void> {
+    const cwd = this.cwd ?? settings.workspace;
+    if (!cwd) {
+      this.sessions = [];
+      return;
+    }
+    this.sessionsLoading = true;
+    try {
+      this.sessions = await invoke<PiSession[]>("list_sessions", { workspace: cwd });
+      this.sessionsError = null;
+    } catch (e) {
+      this.sessionsError = e instanceof Error ? e.message : String(e);
+    } finally {
+      this.sessionsLoading = false;
+    }
+  }
+
+  /** 接續某個會話檔：重跑 pi 並帶 `--session <path>`（pi 自己把歷史讀回來） */
+  async openSession(path: string): Promise<void> {
+    const cwd = this.cwd ?? settings.workspace;
+    if (!cwd) return;
+    await this.start(cwd, this.tier, path);
+    await this.loadSessions();
+  }
+
+  /**
+   * `/reload`：重開 pi 子進程並接續同一個會話檔。
+   *
+   * pi 的 `/reload` 是 TUI 專屬號令，RPC 沒有對應入口；重開子進程會重新掃
+   * extension／skill／prompt template／設定，效果一樣而且歷史不會丢。
+   */
+  async reloadRuntime(): Promise<void> {
+    const cwd = this.cwd ?? settings.workspace;
+    if (!cwd) return;
+    const keep = this.sessionFile ?? this.sessionPath ?? undefined;
+    await this.start(cwd, this.tier, keep);
   }
 
   /** 換權限（不重啟 pi：extension 每次 tool_call 都重讀 gate.json）。 */
@@ -481,6 +577,9 @@ class RpcStore {
     this.error = null;
     this.stderr = [];
     this.contextUsage = null;
+    this.stats = null;
+    this.tokensPerSecond = null;
+    this.#outputAtRunStart = 0;
     this.sessionId = null;
     this.model = null;
     this.modelId = null;
@@ -492,6 +591,7 @@ class RpcStore {
     this.streaming = false;
     this.turn = 0;
     this.step = 0;
+    this.sessionFile = null;
     this.runStartedAt = null;
     this.lastRunMs = null;
     this.#thinkingApplied = false;
@@ -527,6 +627,87 @@ class RpcStore {
     const available = this.models.some((m) => m.provider === wanted.provider && m.id === wanted.id);
     if (!available) return;
     void this.setModel(wanted.provider, wanted.id);
+  }
+
+  /**
+   * 用 `get_messages` 把歷史補回中間視窗。
+   *
+   * 接續舊會話（`pi --session`）時 pi 只把狀態讀進來，不會重播之前的事件，
+   * 所以畫面會是空的 —— 這裡把歷史轉成一樣的 ChatItem（tool call 也各自變成一格）。
+   */
+  #loadHistory(messages: unknown): void {
+    if (!Array.isArray(messages) || messages.length === 0) return;
+    const items: ChatItem[] = [];
+    const toolIndex = new Map<string, number>();
+    let turn = 0;
+    let step = 0;
+    for (const raw of messages) {
+      const msg = toRecord(raw);
+      if (!msg) continue;
+      const role = typeof msg.role === "string" ? msg.role : "";
+      const parsed = blocksToText(msg.content);
+      if (role === "user") {
+        turn += 1;
+        step = 0;
+        items.push({
+          id: `m-${++this.#seq}`,
+          role: "user",
+          text: parsed.text,
+          thinking: "",
+          streaming: false,
+          images: parsed.images,
+        });
+        continue;
+      }
+      if (role === "assistant") {
+        step += 1;
+        items.push({
+          id: `m-${++this.#seq}`,
+          role: "assistant",
+          text: parsed.text,
+          thinking: parsed.thinking,
+          streaming: false,
+          images: parsed.images,
+        });
+        // 助理訊息裡的 toolCall 區塊各自變成一格（跟即時跑的時候長一樣）
+        const blocks = Array.isArray(msg.content) ? msg.content : [];
+        for (const block of blocks) {
+          const call = toRecord(block);
+          if (call?.type !== "toolCall") continue;
+          const callId = typeof call.id === "string" ? call.id : undefined;
+          if (callId) toolIndex.set(callId, items.length);
+          items.push({
+            id: `tool-${++this.#seq}`,
+            role: "tool",
+            text: "",
+            thinking: "",
+            streaming: false,
+            toolName: typeof call.name === "string" ? call.name : "tool",
+            toolCallId: callId,
+            toolState: "running",
+            toolArgs: toRecord(call.arguments) ?? undefined,
+            images: 0,
+          });
+        }
+        continue;
+      }
+      if (role === "toolResult") {
+        const callId = typeof msg.toolCallId === "string" ? msg.toolCallId : null;
+        const index = callId ? toolIndex.get(callId) : undefined;
+        if (index === undefined) continue;
+        const target = items[index];
+        if (!target) continue;
+        target.toolState = msg.isError === true ? "error" : "done";
+        if (parsed.text) target.text = parsed.text;
+        const details = toRecord(msg.details);
+        if (details) target.toolDetails = toToolDetails(details);
+        continue;
+      }
+    }
+    if (items.length === 0) return;
+    this.items = items;
+    this.turn = turn;
+    this.step = step;
   }
 
   #pushUser(text: string, images: number): void {
@@ -578,7 +759,10 @@ class RpcStore {
         break;
       case "agent_start":
         this.streaming = true;
-        if (this.runStartedAt === null) this.runStartedAt = Date.now();
+        if (this.runStartedAt === null) {
+          this.runStartedAt = Date.now();
+          this.#outputAtRunStart = this.stats?.tokens.output ?? 0;
+        }
         this.#startUsageTicker();
         break;
       case "agent_settled":
@@ -627,6 +811,7 @@ class RpcStore {
       this.#applyModel(data.model);
       if (typeof data.thinkingLevel === "string") this.thinkingLevel = data.thinkingLevel;
       if (typeof data.sessionId === "string") this.sessionId = data.sessionId;
+      if (typeof data.sessionFile === "string") this.sessionFile = data.sessionFile;
       if (typeof data.isStreaming === "boolean") this.streaming = data.isStreaming;
     }
     if (command === "get_available_models") {
@@ -662,6 +847,9 @@ class RpcStore {
         ];
       });
     }
+    if (command === "get_messages") {
+      this.#loadHistory(data.messages);
+    }
     if (command === "get_session_stats") {
       const usage = data.contextUsage as ContextUsage | undefined;
       if (usage) {
@@ -670,6 +858,27 @@ class RpcStore {
           contextWindow: usage.contextWindow ?? null,
           percent: usage.percent ?? null,
         };
+      }
+      const number = (value: unknown): number => (typeof value === "number" ? value : 0);
+      const tokens = toRecord(data.tokens);
+      this.stats = {
+        userMessages: number(data.userMessages),
+        assistantMessages: number(data.assistantMessages),
+        toolCalls: number(data.toolCalls),
+        tokens: {
+          input: number(tokens?.input),
+          output: number(tokens?.output),
+          cacheRead: number(tokens?.cacheRead),
+          cacheWrite: number(tokens?.cacheWrite),
+          total: number(tokens?.total),
+        },
+        cost: typeof data.cost === "number" ? data.cost : null,
+      };
+      // 跑的時候順便算這一輪的輸出速度（output 的增量 / 已經跑多久）
+      if (this.runStartedAt !== null) {
+        const seconds = (Date.now() - this.runStartedAt) / 1000;
+        const delta = this.stats.tokens.output - this.#outputAtRunStart;
+        if (seconds > 0.4 && delta > 0) this.tokensPerSecond = delta / seconds;
       }
     }
   }
