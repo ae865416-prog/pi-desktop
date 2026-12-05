@@ -16,9 +16,13 @@
 
 ## 下一步
 
-1. `x/session-store`：左欄會話列表（掃 pi 的 sessions 目錄）、載入、資源回收桶刪除（ADR-0004）。
-2. `x/trust-flow`（ADR-0009：每資料夾問一次，答案存自己的 `state.json`，絕不寫 `~/.pi/agent/trust.json`）。
-3. 右欄多分頁 tab strip 與 `http://localhost` dev server 直連預覽（要先解決 Tauri IPC 注入與 CSP）。
+1. **停止按鈕（ADR-0010，規格已寫好照抄）**：`Composer.svelte` 右下角送出鍵改成雙態 ——
+   `rpc.streaming && !draft.trim()` 時變圓形停止鍵（`rounded-full size-8` + 白方塊 `size-3 rounded-[2px]`），
+   按下去 `rpc.stopRun()`（送 `abort`，不是 `rpc.stop()`）；同時把 `clientCommands` 裡的 `stop`
+   與 `send()` 的對應分支刪掉（`/stop` 從選單下架）。
+2. `x/session-store`：左欄會話列表（掃 pi 的 sessions 目錄）、載入、資源回收桶刪除（ADR-0004）。
+3. `x/trust-flow`（ADR-0009：每資料夾問一次，答案存自己的 `state.json`，絕不寫 `~/.pi/agent/trust.json`）。
+4. 右欄多分頁 tab strip 與 `http://localhost` dev server 直連預覽（要先解決 Tauri IPC 注入與 CSP）。
 
 ## 踩坑
 
