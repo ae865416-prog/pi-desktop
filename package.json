@@ -28,6 +28,8 @@
     "@tauri-apps/plugin-opener": "2.7.3",
     "clsx": "^2.1.1",
     "codemirror": "^6.0.2",
+    "dompurify": "^3.5.1",
+    "marked": "^18.4.0",
     "tailwind-merge": "^3.7.3"
   },
   "devDependencies": {

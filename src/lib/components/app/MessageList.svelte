@@ -6,9 +6,32 @@
   import * as Collapsible from "$lib/components/ui/collapsible/index.js";
   import { patchStat } from "$lib/diff.js";
   import { isWebPage, rightPane } from "$lib/rightPane.svelte.js";
+  import { renderMarkdown } from "$lib/markdown.js";
   import { rpc, type ChatItem } from "$lib/rpc.svelte.js";
 
-  let openThinking = $state(true);
+  /**
+   * 展開狀態：預設收成一行（跟參考畫面一樣），正在串流的那一則自動攤開，跑完就縮回去。
+   * 手動點過就以使用者的選擇為準。
+   */
+  const openThinking = $state<Record<string, boolean>>({});
+
+  function thinkingOpen(item: ChatItem): boolean {
+    return openThinking[item.id] ?? item.streaming ?? false;
+  }
+
+  function setThinkingOpen(item: ChatItem, open: boolean): void {
+    openThinking[item.id] = open;
+  }
+
+  /** 收成一行的時候顯示的第一行文字 */
+  function thinkingPreview(text: string | undefined): string {
+    const line =
+      (text ?? "")
+        .split("\n")
+        .map((part) => part.trim())
+        .find(Boolean) ?? "";
+    return line.length > 120 ? `${line.slice(0, 120)}…` : line;
+  }
 
   /** 訊息區的捲動容器：新內容進來要自動跟到最新 */
   let scroller = $state<HTMLDivElement | null>(null);
@@ -75,14 +98,15 @@
     </div>
   {/if}
 
-  <div class="space-y-3">
+  <div class="space-y-2.5">
     {#each rpc.items as item (item.id)}
       {#if item.role === "user"}
         <div class="flex justify-end">
           <div
-            class="max-w-[85%] break-words rounded-lg border border-border bg-secondary px-3 py-2 text-secondary-foreground"
+            class="markdown max-w-[85%] break-words rounded-2xl bg-secondary px-3 py-2 text-secondary-foreground"
           >
-            {item.text}
+            <!-- eslint-disable-next-line svelte/no-at-html-tags -- DOMPurify 已經洗過 -->
+            {@html renderMarkdown(item.text)}
           </div>
         </div>
       {:else if item.role === "tool"}
@@ -90,10 +114,10 @@
         {@const stat = patchStat(item.toolDetails?.patch)}
         <button
           type="button"
-          class="flex w-full items-center gap-2 rounded-lg border border-border px-3 py-2 text-left text-xs transition-colors {canOpen(
+          class="flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left text-xs transition-colors {canOpen(
             item,
           )
-            ? 'hover:border-ring/60 hover:bg-muted/50'
+            ? 'hover:bg-muted/50'
             : 'cursor-default'}"
           disabled={!canOpen(item)}
           title={openTitle(item)}
@@ -134,16 +158,24 @@
       {:else if item.role === "assistant"}
         <div class="space-y-2">
           {#if item.thinking}
-            <Collapsible.Root bind:open={openThinking} class="rounded-lg border border-border">
+            <Collapsible.Root
+              open={thinkingOpen(item)}
+              onOpenChange={(open) => setThinkingOpen(item, open)}
+            >
               <Collapsible.Trigger
-                class="flex w-full items-center gap-1.5 px-3 py-2 text-xs text-muted-foreground hover:text-foreground"
+                class="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground"
               >
-                <ChevronRight class="size-3.5 transition-transform {openThinking ? 'rotate-90' : ''}" />
-                思考
+                <ChevronRight
+                  class="size-3.5 shrink-0 transition-transform {thinkingOpen(item) ? 'rotate-90' : ''}"
+                />
+                <span class="shrink-0">思考</span>
+                {#if !thinkingOpen(item)}
+                  <span class="truncate opacity-70">{thinkingPreview(item.thinking)}</span>
+                {/if}
               </Collapsible.Trigger>
               <Collapsible.Content>
                 <div
-                  class="no-scrollbar max-h-64 overflow-y-auto border-t border-border px-3 py-2 text-xs whitespace-pre-wrap text-muted-foreground"
+                  class="no-scrollbar max-h-64 overflow-y-auto py-1 pr-1.5 pl-6 text-xs whitespace-pre-wrap text-muted-foreground selectable"
                 >
                   {item.thinking}
                 </div>
@@ -152,10 +184,12 @@
           {/if}
           {#if item.text}
             <div
-              class="whitespace-pre-wrap break-words leading-relaxed"
+              class="markdown break-words leading-relaxed"
               class:text-muted-foreground={item.streaming}
             >
-              {item.text}{#if item.streaming}<span class="animate-pulse">▌</span>{/if}
+              <!-- eslint-disable-next-line svelte/no-at-html-tags -- DOMPurify 已經洗過 -->
+              {@html renderMarkdown(item.text)}<!--
+             -->{#if item.streaming}<span class="animate-pulse">▌</span>{/if}
             </div>
           {/if}
         </div>
