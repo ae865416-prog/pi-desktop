@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { settings } from "$lib/settings.svelte.js";
+import { settings, type ModelRef } from "$lib/settings.svelte.js";
 
 /** pi 的 RPC 記錄（docs/rpc.md）：response / session 事件 / extension_ui_request */
 type RpcRecord = Record<string, unknown>;
@@ -49,6 +49,8 @@ export type ModelInfo = {
   provider: string;
   reasoning: boolean;
   contextWindow: number;
+  /** pi 的思考級距對照表；值為 `null` 代表該級別不支援（也決定下拉要顯示哪些） */
+  thinkingLevelMap?: Record<string, string | null>;
 };
 
 function toModelInfo(raw: unknown): ModelInfo | null {
@@ -62,8 +64,46 @@ function toModelInfo(raw: unknown): ModelInfo | null {
     provider,
     reasoning: model.reasoning === true,
     contextWindow: typeof model.contextWindow === "number" ? model.contextWindow : 0,
+    thinkingLevelMap: toLevelMap(model.thinkingLevelMap),
   };
 }
+
+function toLevelMap(raw: unknown): Record<string, string | null> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const map: Record<string, string | null> = {};
+  for (const [level, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (value === null) map[level] = null;
+    else if (typeof value === "string") map[level] = value;
+  }
+  return map;
+}
+
+/** pi-ai 的完整級距順序（`dist/models.js` 的 `EXTENDED_THINKING_LEVELS`） */
+const THINKING_LEVEL_ORDER = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/**
+ * 完全比照 pi-ai `getSupportedThinkingLevels(model)` 的規則算可用級距：
+ * 沒有 reasoning → 只有 `off`；map 裡寫 `null` 的級別隱藏；`xhigh`／`max` 要 map 給字串才出現。
+ * 自己算的好處是換模型的一瞬間就是對的，不用多來回一趟 RPC。
+ */
+function supportedThinkingLevels(model: ModelInfo | null): string[] {
+  if (!model) return [];
+  if (!model.reasoning) return ["off"];
+  const map = model.thinkingLevelMap ?? {};
+  return THINKING_LEVEL_ORDER.filter((level) => {
+    const mapped = map[level];
+    if (mapped === null) return false;
+    if (level === "xhigh" || level === "max") return mapped !== undefined;
+    return true;
+  });
+}
+
+/** `get_commands` 回來的斜線指令（extension／prompt template／skill） */
+export type SlashCommand = {
+  name: string;
+  description?: string;
+  source: "extension" | "prompt" | "skill" | string;
+};
 
 /** pi 來的 extension_ui_request，要等使用者回答 */
 export type PendingUi = {
@@ -127,8 +167,12 @@ class RpcStore {
   modelId = $state<string | null>(null);
   modelProvider = $state<string | null>(null);
   models = $state<ModelInfo[]>([]);
+  /** 模型清單是否抓過了（還沒跑 pi 時靠 models::probe_models 先抓） */
+  modelsLoading = $state(false);
   thinkingLevel = $state<string | null>(null);
   thinkingLevels = $state<string[]>([]);
+  /** 斜線指令（`get_commands`：extension／prompt template／skill） */
+  commands = $state<SlashCommand[]>([]);
   streaming = $state(false);
   items = $state<ChatItem[]>([]);
   contextUsage = $state<ContextUsage | null>(null);
@@ -144,6 +188,26 @@ class RpcStore {
   /** 這次會話已經套過思考強度／模型偏好了嗎 */
   #thinkingApplied = false;
   #modelApplied = false;
+
+  /** 目前模型在清單裡的那筆（拿 thinkingLevelMap 用） */
+  get currentModelInfo(): ModelInfo | null {
+    if (!this.modelId) return null;
+    return (
+      this.models.find(
+        (model) => model.id === this.modelId && model.provider === (this.modelProvider ?? model.provider),
+      ) ?? null
+    );
+  }
+
+  /**
+   * 下拉要顯示的思考級距：優先用「目前模型」自己算（含 `off` 與 `xhigh`／`max` 的規則），
+   * 算不出來（例如模型還沒對上清單）才退回 pi 回報的清單。
+   */
+  get availableThinkingLevels(): string[] {
+    const computed = supportedThinkingLevels(this.currentModelInfo);
+    if (computed.length) return computed;
+    return this.thinkingLevels.length ? this.thinkingLevels : ["off", "low", "medium", "high"];
+  }
 
   /** 綁定工作區並開一個新的 pi 會話（會先收掉舊的）。 */
   async start(cwd: string, tier: Tier = this.tier): Promise<void> {
@@ -161,6 +225,7 @@ class RpcStore {
       await this.request("get_state");
       await this.request("get_available_models");
       await this.request("get_available_thinking_levels");
+      await this.request("get_commands");
     } catch (e) {
       this.error = e instanceof Error ? e.message : String(e);
       this.running = false;
@@ -184,7 +249,11 @@ class RpcStore {
   /** 換模型（思考等級可能跟著被 pi 調整，所以順便重抓一次）。 */
   async setModel(provider: string, id: string): Promise<void> {
     settings.setModel({ provider, id });
-    if (!this.running) return;
+    if (!this.running) {
+      // 還沒跑 pi：先記下來，順便問新模型的思考等級（開會話時 #applyModel 會套回去）
+      void this.loadModels({ provider, id });
+      return;
+    }
     if (this.modelId === id && this.modelProvider === provider) return;
     this.error = null;
     try {
@@ -194,8 +263,41 @@ class RpcStore {
     }
   }
 
-  /** 換思考強度（下一則訊息生效）。 */
-  async setThinkingLevel(level: string): Promise<void> {
+  /**
+   * 還沒開會話時先抓模型清單（Rust `probe_models`：短命命一個 `pi --mode rpc --no-session -ne`）。
+   * 這樣「綁工作區前先選模型」也點得動，選完就存進 settings，開會話自動套。
+   */
+  async loadModels(want: ModelRef | null = settings.model): Promise<void> {
+    if (this.modelsLoading) return;
+    this.modelsLoading = true;
+    try {
+      const probe = await invoke<{
+        models: unknown[];
+        thinkingLevels: string[];
+        current?: unknown;
+        thinkingLevel?: string | null;
+      }>("probe_models", {
+        wantProvider: want?.provider ?? null,
+        wantModel: want?.id ?? null,
+      });
+      const models = probe.models
+        .map(toModelInfo)
+        .filter((model): model is ModelInfo => model !== null);
+      if (models.length) this.models = models;
+      if (probe.thinkingLevels.length) this.thinkingLevels = probe.thinkingLevels;
+      if (!this.running) {
+        // 還沒跑 pi：用探測回來的那顆模型填顯示名稱
+        this.#applyModel(probe.current);
+        if (typeof probe.thinkingLevel === "string") this.thinkingLevel = probe.thinkingLevel;
+      }
+    } catch (e) {
+      this.error = e instanceof Error ? e.message : String(e);
+    } finally {
+      this.modelsLoading = false;
+    }
+  }
+
+  /** 換思考強度（下一則訊息生效）。 */  async setThinkingLevel(level: string): Promise<void> {
     settings.setThinkingLevel(level);
     if (!this.running) return;
     if (this.thinkingLevel === level) return;
@@ -260,6 +362,58 @@ class RpcStore {
     }
   }
 
+  /** 中止目前這一轪（不是收掉 pi 進程）。 */
+  async stopRun(): Promise<void> {
+    if (!this.running) return;
+    try {
+      await this.request("abort");
+    } catch (e) {
+      this.error = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  /** 命名目前會話（會出現在 session 列表） */
+  async nameSession(name: string): Promise<void> {
+    if (!this.running) return;
+    try {
+      await this.request("set_session_name", { name });
+      await this.request("get_state");
+    } catch (e) {
+      this.error = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  /** 手動壓縮上下文（`/compact [補充指示]`）。 */
+  async compact(instructions?: string): Promise<void> {
+    if (!this.running) return;
+    this.error = null;
+    this.statusText = "壓縮中…";
+    try {
+      await this.request("compact", instructions ? { customInstructions: instructions } : {});
+    } catch (e) {
+      this.error = e instanceof Error ? e.message : String(e);
+    } finally {
+      this.statusText = null;
+    }
+  }
+
+  /** 開新會話（`/new`）；舊的會話檔已經在磁碟上，不影響。 */
+  async newSession(): Promise<void> {
+    if (!this.running) return;
+    this.items = [];
+    this.contextUsage = null;
+    this.sessionId = null;
+    this.error = null;
+    try {
+      await this.request("new_session");
+      await this.request("get_state");
+      await this.request("get_session_stats");
+      await this.request("get_commands");
+    } catch (e) {
+      this.error = e instanceof Error ? e.message : String(e);
+    }
+  }
+
   async #listen(): Promise<void> {
     this.#unlisten.push(
       await listen<RpcRecord>("rpc://record", (event) => this.#onRecord(event.payload)),
@@ -301,6 +455,7 @@ class RpcStore {
     this.modelProvider = null;
     this.thinkingLevel = null;
     this.thinkingLevels = [];
+    this.commands = [];
     this.statusText = null;
     this.streaming = false;
     this.#thinkingApplied = false;
@@ -445,6 +600,21 @@ class RpcStore {
         : [];
       this.thinkingLevels = levels;
       this.#applyThinkingPreference(levels);
+    }
+    if (command === "get_commands") {
+      const list = Array.isArray(data.commands) ? data.commands : [];
+      this.commands = list.flatMap((raw): SlashCommand[] => {
+        const command = toRecord(raw);
+        const name = typeof command?.name === "string" ? command.name : null;
+        if (!name) return [];
+        return [
+          {
+            name,
+            description: typeof command?.description === "string" ? command.description : undefined,
+            source: typeof command?.source === "string" ? command.source : "prompt",
+          },
+        ];
+      });
     }
     if (command === "get_session_stats") {
       const usage = data.contextUsage as ContextUsage | undefined;

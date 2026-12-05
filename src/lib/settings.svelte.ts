@@ -2,13 +2,14 @@
  * UI 偏好：存在 webview 的 localStorage，關掉程式再開會沿用上次的設定。
  *
  * 視窗位置／大小不放這裡（那是 Rust 的 `window_state.rs` 在管，寫進 app_config_dir/window.json）。
- * 這裡只管「pi 會話內看得出來」的東西：模型、思考強度、右欄開關。
+ * 這裡只管「pi 會話內看得出來」的東西：工作區、模型、思考強度、右欄開關。
  */
 
 /** 模型只存識別碼，名字每次從 pi 的 `get_available_models` 重抓 */
 export type ModelRef = { provider: string; id: string };
 
 type Stored = {
+  workspace?: string | null;
   model?: ModelRef | null;
   thinkingLevel?: string;
   rightPaneOpen?: boolean;
@@ -44,6 +45,7 @@ function readStored(): Stored {
         ? data.thinkingLevel
         : undefined;
     return {
+      workspace: typeof data.workspace === "string" && data.workspace ? data.workspace : undefined,
       model:
         model && typeof model.provider === "string" && typeof model.id === "string"
           ? { provider: model.provider, id: model.id }
@@ -65,6 +67,8 @@ function readStored(): Stored {
 }
 
 class SettingsStore {
+  /** 上次綁定的工作區：開程式就自動接續（ADR-0004 修訂） */
+  workspace = $state<string | null>(null);
   model = $state<ModelRef | null>(null);
   thinkingLevel = $state<string>(DEFAULT_THINKING_LEVEL);
   rightPaneOpen = $state<boolean>(DEFAULT_RIGHT_PANE_OPEN);
@@ -73,11 +77,19 @@ class SettingsStore {
 
   constructor() {
     const stored = readStored();
+    this.workspace = stored.workspace ?? null;
     this.model = stored.model ?? null;
     this.thinkingLevel = stored.thinkingLevel ?? DEFAULT_THINKING_LEVEL;
     this.rightPaneOpen = stored.rightPaneOpen ?? DEFAULT_RIGHT_PANE_OPEN;
     this.rightPaneTab = stored.rightPaneTab ?? "file";
     this.rightPaneWidth = stored.rightPaneWidth ?? DEFAULT_RIGHT_PANE_WIDTH;
+  }
+
+  /** 記住工作區（下次開程式直接接續，不用再選一次） */
+  setWorkspace(path: string | null): void {
+    if (this.workspace === path) return;
+    this.workspace = path;
+    this.#persist();
   }
 
   /** 記住使用者選的模型（下次開會話會自動套回去）。 */
@@ -117,6 +129,7 @@ class SettingsStore {
 
   #persist(): void {
     const body: Stored = {
+      workspace: this.workspace,
       model: this.model,
       thinkingLevel: this.thinkingLevel,
       rightPaneOpen: this.rightPaneOpen,

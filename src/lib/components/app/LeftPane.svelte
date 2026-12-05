@@ -5,20 +5,25 @@
   import Square from "@lucide/svelte/icons/square";
   import { Button } from "$lib/components/ui/button/index.js";
   import { rpc } from "$lib/rpc.svelte.js";
+  import { settings } from "$lib/settings.svelte.js";
 
-  let workspace = $state<string | null>(null);
+  const workspace = $derived(settings.workspace);
   let busy = $state(false);
 
   async function pickWorkspace(): Promise<void> {
     const picked = await open({ directory: true, multiple: false, title: "選擇工作區資料夾" });
-    if (typeof picked === "string") workspace = picked;
+    if (typeof picked !== "string") return;
+    settings.setWorkspace(picked);
+    // 選完就直接開，不用再按一次「新會話」
+    await startSession();
   }
 
   async function startSession(): Promise<void> {
-    if (!workspace) return;
+    const cwd = settings.workspace;
+    if (!cwd) return;
     busy = true;
     try {
-      await rpc.start(workspace);
+      await rpc.start(cwd);
     } catch {
       /* rpc.error 已經有訊息 */
     } finally {
@@ -43,7 +48,7 @@
       <div class="mt-2 flex gap-1.5">
         <Button size="sm" variant="outline" class="flex-1" onclick={() => void pickWorkspace()}>
           <FolderOpen class="size-3.5" />
-          選擇資料夾
+          {workspace ? "換資料夾" : "選擇資料夾"}
         </Button>
         <Button size="sm" disabled={!workspace || busy} onclick={() => void startSession()}>
           <Play class="size-3.5" />

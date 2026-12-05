@@ -42,3 +42,38 @@ GUI 需要雙向、長駐、可中途插入命令的控制方式。
 - 一支 pi 進程同時只服務一個 active session（靠 `switch_session` 換），符合 pi 的設計。
 - 需要自己維護「RPC 請求 → Promise」的 id 對照表，並處理子行程異常退出（respwawn + 通知 UI）。
 - 模型清單可直接吃 `get_available_models` 或 `pi --list-models`（實測 80 筆，欄位 `provider／model／context／max-out／thinking／images`），剛好餵模型選單與思考強度開關（thinking=no 的模型要隱藏思考強度）。
+
+## 修訂 2026-12-05：開會話前的模型探測、思考級距、斜線指令
+
+### 開會話前就能挑模型（`src-tauri/src/models.rs`）
+
+還沒綁工作區、pi 還沒 spawn 時，模型選單也要有東西。做法是短命命一支
+`pi --mode rpc --no-session -ne`（不落會話檔、不載 extension），照序問
+`get_state` → `get_available_models` →（有指定模型才）`set_model` → `get_available_thinking_levels`，
+收齊就 `kill`。命令是 `probe_models(want_provider, want_model)`。
+
+- **順序不能全部一次灌進去**：實測 `set_model` 的回應比 `get_state` 晚到，一次全送會拿到「切換前」的模型與級距。所以先等 `set_model` 回來才問思考等級。
+- 不用 `pi --list-models`：那是固定寬度表格、沒有 json 模式；RPC 回完整 JSON 而且 0.5～0.6 秒比表格版快。
+- 前端 `rpc.svelte.ts` 的 `loadModels()` 在 `App.svelte` 開場就呼叫；`setModel()` 在還沒 spawn 時只記偏好 + 重探測，spawn 後 `#applyModelPreference()` 套回去。
+
+### 思考級距以模型的 `thinkingLevelMap` 為準（含 `off`）
+
+`get_available_thinking_levels` 只反映「當下那顆模型」，換模型前後容易顯示舊級距；而且
+模型可以用 `"off": null` 之類的寫法把某些級別關掉。前端改成自己照 pi-ai 的規則算
+（`@earendil-works/pi-ai` `dist/models.js:717` `getSupportedThinkingLevels`）：
+
+- 沒有 `reasoning` → 只有 `["off"]`
+- map 該級別是 `null` → 隱藏
+- `xhigh`／`max` → map 必須給字串才出現
+- 其餘 `off`／`minimal`／`low`／`medium`／`high` 一律支援
+
+實測 `deepseek-flash` 的 map 是 `{minimal:null, medium:null, low:"low", high:"high", max:"max"}` →
+可用 `off/low/high/max`；`deepseek-v4.1-flash` 另外把 `off` 設成 `null`，那顆就真的沒有 `off`（`set_thinking_level "off"` 仍會成功，只是 pi 會 clamp 回可用值）。所以 UI 跟著 map 走，不硬塞 `off`。
+
+### 斜線指令：只有 `prompt` 一條入口
+
+`get_commands` 回的是 extension 命令、prompt template、skill（實測本機 154 筆，含 `agent-room` 的 extension 與 `skills/` 底下的 skill:` 前綴）。這些都靠 `prompt` 在 pi 內部展開。
+
+- **pi 的內建斜線號令（`/model`、`/settings`、`/tree`…）是 TUI 專屬**，`prompt` 不會處理，RPC 也沒有對應命令 → GUI 不列這些，改由自己的 UI 元件（下拉、按鈕）承擔。
+- GUI 自己接的四條：`/compact [指示]` → `compact`、`/new` → `new_session`、`/stop` → `abort`、`/name <名稱>` → `set_session_name`。
+- 輸入框打 `/` 就開選單（`Composer.svelte`）：`↑`／`↓` 移動、`Tab`／`Enter` 補完、`Esc` 關掉，篩選是子字串比對，最多顯示 8 筆。

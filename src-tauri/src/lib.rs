@@ -1,4 +1,5 @@
 mod files;
+mod models;
 mod preview;
 mod rpc;
 mod window_state;
@@ -12,6 +13,30 @@ fn ping(name: String) -> String {
     #[cfg(debug_assertions)]
     eprintln!("[ping] frontend invoked with name={name}");
     format!("pong from rust: {name}")
+}
+
+/// 啟動時要自動綁定的工作區：命令列 `--workspace <path>`／`--workspace=<path>` 或
+/// 環境變數 `PI_DESKTOP_OPEN_DIR`。前端一開場拿到就自動接續（不用再選資料夾）。
+#[tauri::command]
+fn initial_workspace() -> Option<String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    for (index, arg) in args.iter().enumerate() {
+        if arg == "--workspace" {
+            if let Some(next) = args.get(index + 1) {
+                if !next.trim().is_empty() {
+                    return Some(next.clone());
+                }
+            }
+        }
+        if let Some(rest) = arg.strip_prefix("--workspace=") {
+            if !rest.trim().is_empty() {
+                return Some(rest.to_string());
+            }
+        }
+    }
+    std::env::var("PI_DESKTOP_OPEN_DIR")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -47,12 +72,14 @@ pub fn run() {
         .register_uri_scheme_protocol("pi-file", preview::handle)
         .invoke_handler(tauri::generate_handler![
             ping,
+            initial_workspace,
             rpc::rpc_start,
             rpc::rpc_send,
             rpc::rpc_stop,
             rpc::rpc_pid,
             rpc::rpc_set_tier,
             files::read_workspace_file,
+            models::probe_models,
             preview::preview_page
         ])
         .run(tauri::generate_context!())

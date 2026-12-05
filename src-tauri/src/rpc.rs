@@ -141,7 +141,8 @@ pub fn rpc_set_tier(app: AppHandle, tier: String) -> Result<String, String> {
 }
 
 /// 找 pi 執行檔：環境變數 > Windows 的 `%USERPROFILE%\.bun\bin\pi.exe` > PATH 上的 `pi`。
-fn resolve_pi_bin() -> String {
+/// `models::probe_models` 也用這支，所以是 pub(crate)。
+pub(crate) fn resolve_pi_bin() -> String {
     if let Ok(p) = std::env::var("PI_DESKTOP_PI_BIN") {
         if !p.trim().is_empty() {
             return p;
