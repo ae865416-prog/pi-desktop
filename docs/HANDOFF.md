@@ -2,21 +2,21 @@
 
 ## 現在狀態
 
-- **`feat/scaffold` 完成並合入 main**：Tauri 2.13 + Svelte 5 + Vite 8 + Tailwind 4 骨架，三欄版面（左 `w-72` / 中 `flex-1` / 右 `w-96`，全部 `min-h-0` 沒有外層捲軸），深色主題用 CSS 變數。
-- **`feat/ui-kit`：shadcn-svelte 1.8.2 已裝好**（preset `nova`），元件：`button input separator collapsible scroll-area dialog select dropdown-menu sheet tabs tooltip`；`src/lib/utils.ts` 用自有 `cn()`（不用 registry 帶的 `cn` npm 套件）。
-- IPC 已端到端驗證：前端 `invoke("ping")` → Rust `eprintln!("[ping] frontend invoked …")` 出現在 `tauri dev` 日誌（裝完 shadcn 後再驗一次也過）。視窗 1024×720 / min 800×600，標題 `Pi desktop`。
-- 目前綠燈：`npm run check` 0 error 0 warning、`npm run build` 透過（CSS 54.5 KB / JS 173 KB）、`cargo check` 52s。
-- 圖示由 `src-tauri/icon-source.png` 以 `npx tauri icon` 產生（PIL 畫的幾何 π）。
+- **RPC 橋接已通並端到端驗證**：Rust `src-tauri/src/rpc.rs` spawn `pi --mode rpc`（`--no-session` 可選），JSONL stdin/stdout，事件以 `rpc://record`、`rpc://stderr`、`rpc://exit` 丟給前端；命令：`rpc_start` / `rpc_send` / `rpc_stop` / `rpc_pid`。前端 store 在 `src/lib/rpc.svelte.ts`。
+- 實測（`tauri dev` + 臨時 smoke env）：`prompt` → `message_update.text_delta` 串流 → `tool_execution_start/end`（`bash ls`）→ `agent_settled` → `get_session_stats` 都收到了。
+- 中間欄已接真資料：使用者訊息 / assistant 文字串流 / thinking 可折疊 / 工具卡（running-done-error） / 上下文使用量 / 模型與思考強度顯示。左欄可綁工作區＋開新會話＋停止 pi＋看 pid/pi 路徑/stderr。右欄仍是佔位。
+- 綠燈：`npm run check` 0 error 0 warning、`cargo clippy --all-targets -D warnings` 過、`cargo test --lib` 過（真的 spawn pi 拿 `get_state`）。視窗 1024×720 / min 800×600（ADR-0007），標題 `Pi desktop`。
 
 ## 下一步
 
-1. `x/rpc-bridge`：spawn `pi --mode rpc` + JSONL 收發，`prompt` 一句話到 `agent_settled`（第一個真正的功能，屬低風險）。
-2. 依 ADR-0009 順序（`x/rpc-bridge` 之後）：`x/gate-extension` → `x/trust-flow` → `x/session-store` → `x/tier-switch`。
-3. 三欄畫面真正接上資料前，先把 `App.svelte` 的假內容拆成 `components/{left,center,right}`。
+1. 依 ADR-0009 順序：`x/gate-extension` → `x/trust-flow` → `x/session-store` → `x/tier-switch`（權限三檔、工作區路徑閘門、會話列表/刪除、模型與思考強度切換）。
+2. 右欄：檔案 diff / 完整內容檢視（ADR-0006）。
+3. 把 `App.svelte` 的內容拆成 `components/{left,center,right}`。
 
 ## 踩坑索引
 
 - 完整清單見 `docs/adr/0009-high-risk-and-branching.md`；工具鏈坑見 `docs/adr/0008-toolchain-env.md`「實作後修正」。
+- pi 的 `extension_ui_request.setStatus` 會帶 ANSI 顏色碼（`\u001b[38;5;5m`），要拔掉；`conversation-timer` 每秒刷一次屬雜訊，GUI 直接忽略。
 - Vite 8 缺 `esbuild` peer 會直接 `ERR_MODULE_NOT_FOUND`（已補 `esbuild@0.28.2`）。
 - TypeScript 必須 `~6.0.3`，7.x 與 `svelte-check@4.7.9` 不相容。
 - `vite build` 的 target 別寫 safari13，`TAURI_ENV_PLATFORM` 只有 tauri CLI 才有值。

@@ -1,0 +1,375 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+
+/** pi 的 RPC 記錄（docs/rpc.md）：response / session 事件 / extension_ui_request */
+type RpcRecord = Record<string, unknown>;
+
+type ContentBlock = { type?: string } & Record<string, unknown>;
+
+export type ChatItem = {
+  id: string;
+  role: "user" | "assistant" | "tool" | "system";
+  text: string;
+  thinking: string;
+  streaming: boolean;
+  /** tool 專用 */
+  toolName?: string;
+  toolCallId?: string;
+  toolState?: "running" | "done" | "error";
+  images: number;
+};
+
+export type ContextUsage = {
+  tokens: number | null;
+  contextWindow: number | null;
+  percent: number | null;
+};
+
+export type RpcStartInfo = { pid: number; bin: string; cwd: string };
+
+function blocksToText(content: unknown): { text: string; thinking: string; images: number } {
+  if (typeof content === "string") {
+    return { text: content, thinking: "", images: 0 };
+  }
+  if (!Array.isArray(content)) {
+    return { text: "", thinking: "", images: 0 };
+  }
+  let text = "";
+  let thinking = "";
+  let images = 0;
+  for (const raw of content as ContentBlock[]) {
+    switch (raw?.type) {
+      case "text":
+        if (typeof raw.text === "string") text += raw.text;
+        break;
+      case "thinking":
+        if (typeof raw.thinking === "string") thinking += raw.thinking;
+        break;
+      case "image":
+        images += 1;
+        break;
+      default:
+        break;
+    }
+  }
+  return { text, thinking, images };
+}
+
+class RpcStore {
+  running = $state(false);
+  pid = $state<number | null>(null);
+  bin = $state<string | null>(null);
+  cwd = $state<string | null>(null);
+  sessionId = $state<string | null>(null);
+  model = $state<string | null>(null);
+  thinkingLevel = $state<string | null>(null);
+  streaming = $state(false);
+  items = $state<ChatItem[]>([]);
+  contextUsage = $state<ContextUsage | null>(null);
+  error = $state<string | null>(null);
+  stderr = $state<string[]>([]);
+  statusText = $state<string | null>(null);
+
+  #unlisten: UnlistenFn[] = [];
+  #seq = 0;
+  #requestSeq = 0;
+
+  /** 綁定工作區並開一個新的 pi 會話（會先收掉舊的）。 */
+  async start(cwd: string): Promise<void> {
+    await this.stop();
+    this.#reset();
+    // 先掛 listener 再啟動，否則會漏掉開頭的事件
+    await this.#listen();
+    try {
+      const info = await invoke<RpcStartInfo>("rpc_start", { cwd });
+      this.running = true;
+      this.pid = info.pid;
+      this.bin = info.bin;
+      this.cwd = info.cwd;
+      await this.request("get_state");
+    } catch (e) {
+      this.error = e instanceof Error ? e.message : String(e);
+      this.running = false;
+      await this.#unlistenAll();
+      throw e;
+    }
+  }
+
+  async stop(): Promise<void> {
+    try {
+      if (this.running) await invoke("rpc_stop");
+    } catch {
+      /* 已死就不吵 */
+    }
+    this.running = false;
+    this.streaming = false;
+    this.pid = null;
+    await this.#unlistenAll();
+  }
+
+  /** 送一行命令（自動補 id）。 */
+  async request(type: string, payload: Record<string, unknown> = {}): Promise<void> {
+    const id = `ui-${++this.#requestSeq}`;
+    await invoke("rpc_send", { line: JSON.stringify({ id, type, ...payload }) });
+  }
+
+  /** 送一則使用者訊息。 */
+  async send(message: string): Promise<void> {
+    const text = message.trim();
+    if (!text) return;
+    if (!this.running) {
+      this.error = "pi 還沒有在跑，先綁定工作區";
+      return;
+    }
+    this.error = null;
+    this.streaming = true;
+    try {
+      await this.request("prompt", { message: text, streamingBehavior: "followUp" });
+    } catch (e) {
+      this.streaming = false;
+      this.error = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  async #listen(): Promise<void> {
+    this.#unlisten.push(
+      await listen<RpcRecord>("rpc://record", (event) => this.#onRecord(event.payload)),
+    );
+    this.#unlisten.push(
+      await listen<string>("rpc://stderr", (event) => {
+        this.stderr = [...this.stderr.slice(-49), event.payload];
+      }),
+    );
+    this.#unlisten.push(
+      await listen<{ code: number | null }>("rpc://exit", (event) => {
+        this.running = false;
+        this.streaming = false;
+        this.pid = null;
+        this.statusText = `pi 已結束（exit ${event.payload?.code ?? "?"}）`;
+      }),
+    );
+  }
+
+  async #unlistenAll(): Promise<void> {
+    for (const off of this.#unlisten) {
+      try {
+        off();
+      } catch {
+        /* ignore */
+      }
+    }
+    this.#unlisten = [];
+  }
+
+  #reset(): void {
+    this.items = [];
+    this.error = null;
+    this.stderr = [];
+    this.contextUsage = null;
+    this.sessionId = null;
+    this.model = null;
+    this.thinkingLevel = null;
+    this.statusText = null;
+    this.streaming = false;
+  }
+
+  #pushUser(text: string, images: number): void {
+    this.items = [
+      ...this.items,
+      {
+        id: `m-${++this.#seq}`,
+        role: "user",
+        text,
+        thinking: "",
+        streaming: false,
+        images,
+      },
+    ];
+  }
+
+  #startAssistant(): number {
+    const index = this.items.length;
+    this.items = [
+      ...this.items,
+      {
+        id: `m-${++this.#seq}`,
+        role: "assistant",
+        text: "",
+        thinking: "",
+        streaming: true,
+        images: 0,
+      },
+    ];
+    return index;
+  }
+
+  #findStreamingAssistant(): number {
+    for (let i = this.items.length - 1; i >= 0; i--) {
+      const item = this.items[i];
+      if (item.role === "assistant" && item.streaming) return i;
+    }
+    return -1;
+  }
+
+  #onRecord(record: RpcRecord): void {
+    const type = typeof record.type === "string" ? record.type : "";
+    switch (type) {
+      case "response":
+        this.#onResponse(record);
+        break;
+      case "agent_start":
+        this.streaming = true;
+        break;
+      case "agent_settled":
+        this.streaming = false;
+        for (const item of this.items) {
+          if (item.role === "assistant" && item.streaming) item.streaming = false;
+        }
+        void this.request("get_session_stats").catch(() => {});
+        break;
+      case "message_start":
+        this.#onMessageStart(record.message);
+        break;
+      case "message_end":
+        this.#onMessageEnd(record.message);
+        break;
+      case "message_update":
+        this.#onMessageUpdate(record);
+        break;
+      case "tool_execution_start":
+        this.#onToolStart(record);
+        break;
+      case "tool_execution_end":
+        this.#onToolEnd(record);
+        break;
+      case "extension_ui_request":
+        this.#onExtensionUi(record);
+        break;
+      default:
+        break;
+    }
+  }
+
+  #onResponse(record: RpcRecord): void {
+    const command = typeof record.command === "string" ? record.command : "";
+    if (record.success === false) {
+      this.error = `${command} 失敗：${String(record.error ?? record.message ?? "未知錯誤")}`;
+      return;
+    }
+    const data = (record.data ?? {}) as Record<string, unknown>;
+    if (command === "get_state") {
+      const model = data.model as { id?: string; name?: string; provider?: string } | undefined;
+      if (model) {
+        this.model = model.name ?? model.id ?? null;
+      }
+      if (typeof data.thinkingLevel === "string") this.thinkingLevel = data.thinkingLevel;
+      if (typeof data.sessionId === "string") this.sessionId = data.sessionId;
+      if (typeof data.isStreaming === "boolean") this.streaming = data.isStreaming;
+    }
+    if (command === "get_session_stats") {
+      const usage = data.contextUsage as ContextUsage | undefined;
+      if (usage) {
+        this.contextUsage = {
+          tokens: usage.tokens ?? null,
+          contextWindow: usage.contextWindow ?? null,
+          percent: usage.percent ?? null,
+        };
+      }
+    }
+  }
+
+  #onMessageStart(message: unknown): void {
+    const msg = (message ?? {}) as Record<string, unknown>;
+    const role = typeof msg.role === "string" ? msg.role : "";
+    const parsed = blocksToText(msg.content);
+    if (role === "user") {
+      // 使用者訊息以 pi 回報的為準（包含 /指令 展開後的內容）
+      this.#pushUser(parsed.text, parsed.images);
+      return;
+    }
+    if (role === "assistant") {
+      this.#startAssistant();
+    }
+  }
+
+  #onMessageEnd(message: unknown): void {
+    const msg = (message ?? {}) as Record<string, unknown>;
+    if (msg.role !== "assistant") return;
+    const parsed = blocksToText(msg.content);
+    const index = this.#findStreamingAssistant();
+    const target = index >= 0 ? index : this.#startAssistant();
+    this.items[target] = {
+      ...this.items[target],
+      text: parsed.text,
+      thinking: parsed.thinking,
+      images: parsed.images,
+      streaming: false,
+    };
+  }
+
+  #onMessageUpdate(record: RpcRecord): void {
+    const event = (record.assistantMessageEvent ?? {}) as Record<string, unknown>;
+    const kind = typeof event.type === "string" ? event.type : "";
+    const delta = typeof event.delta === "string" ? event.delta : "";
+    const index = this.#findStreamingAssistant();
+    if (index < 0) return;
+    if (kind === "text_delta" && delta) {
+      this.items[index].text += delta;
+    } else if ((kind === "thinking_delta" || kind === "reasoning_delta") && delta) {
+      this.items[index].thinking += delta;
+    }
+  }
+
+  #onToolStart(record: RpcRecord): void {
+    const toolName =
+      (typeof record.toolName === "string" && record.toolName) ||
+      (typeof record.name === "string" && record.name) ||
+      "tool";
+    this.items = [
+      ...this.items,
+      {
+        id: `tool-${++this.#seq}`,
+        role: "tool",
+        text: "",
+        thinking: "",
+        streaming: false,
+        toolName,
+        toolCallId: typeof record.toolCallId === "string" ? record.toolCallId : undefined,
+        toolState: "running",
+        images: 0,
+      },
+    ];
+  }
+
+  #onToolEnd(record: RpcRecord): void {
+    const callId = typeof record.toolCallId === "string" ? record.toolCallId : null;
+    for (let i = this.items.length - 1; i >= 0; i--) {
+      const item = this.items[i];
+      if (item.role !== "tool" || item.toolState !== "running") continue;
+      if (callId && item.toolCallId && item.toolCallId !== callId) continue;
+      item.toolState = record.isError === true ? "error" : "done";
+      return;
+    }
+  }
+
+  #onExtensionUi(record: RpcRecord): void {
+    const method = typeof record.method === "string" ? record.method : "";
+    // pi 的 setStatus 會帶 ANSI 顏色碼，GUI 裡要拔掉才不會看到 ESC 亂碼
+    const raw =
+      method === "notify"
+        ? typeof record.message === "string"
+          ? record.message
+          : ""
+        : typeof record.statusText === "string"
+          ? record.statusText
+          : "";
+    if (!raw) return;
+    // 計時器每秒刷一次，GUI 不需要這個雜訊
+    if (method === "setStatus" && record.statusKey === "conversation-timer") return;
+    const text = raw.replace(/\u001b\[[0-9;]*m/g, "").trim();
+    if (!text) return;
+    if (method === "setStatus" || method === "notify") this.statusText = text;
+  }
+}
+
+export const rpc = new RpcStore();

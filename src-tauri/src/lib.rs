@@ -1,3 +1,5 @@
+mod rpc;
+
 /// scaffold 驗證用：證明「前端 → invoke → Rust → 回傳」整條鏈是通的。
 #[tauri::command]
 fn ping(name: String) -> String {
@@ -12,7 +14,14 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![ping])
+        .manage(rpc::RpcState::default())
+        .invoke_handler(tauri::generate_handler![
+            ping,
+            rpc::rpc_start,
+            rpc::rpc_send,
+            rpc::rpc_stop,
+            rpc::rpc_pid
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
