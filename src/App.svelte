@@ -1,6 +1,11 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { onMount } from "svelte";
+  import { Button } from "$lib/components/ui/button/index.js";
+  import ChevronRight from "@lucide/svelte/icons/chevron-right";
+  import * as Collapsible from "$lib/components/ui/collapsible/index.js";
+
+  let open = $state(true);
 
   let reply = $state("");
   let error = $state("");
@@ -34,14 +39,15 @@
         <p class="px-2 py-1.5">尚未綁定工作區</p>
       </div>
       <div class="shrink-0 border-t border-sidebar-border p-2">
-        <button
-          type="button"
-          class="w-full rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+        <Button
+          class="w-full"
+          size="sm"
+          variant="secondary"
           disabled={busy}
           onclick={() => void ping()}
         >
           {busy ? "呼叫 Rust…" : "呼叫 Rust（scaffold 驗證）"}
-        </button>
+        </Button>
       </div>
     </aside>
 
@@ -64,6 +70,20 @@
         <p class="text-muted-foreground">
           scaffold 階段：這裡之後會是 agent 訊息、思考、工具卡與圖片。
         </p>
+
+        <Collapsible.Root bind:open class="mt-3 rounded-lg border border-border">
+          <Collapsible.Trigger
+            class="flex w-full items-center gap-1.5 px-3 py-2 text-xs text-muted-foreground hover:text-foreground"
+          >
+            <ChevronRight class="size-3.5 transition-transform {open ? 'rotate-90' : ''}" />
+            思考過程（UI kit 煙霧測試）
+          </Collapsible.Trigger>
+          <Collapsible.Content>
+            <div class="border-t border-border px-3 py-2 text-xs text-muted-foreground">
+              collapsible 由 bits-ui 提供，這行能看到就代表 Svelte 5 runes + bits-ui 2 正常。
+            </div>
+          </Collapsible.Content>
+        </Collapsible.Root>
       </div>
 
       <div class="shrink-0 border-t border-border p-3">

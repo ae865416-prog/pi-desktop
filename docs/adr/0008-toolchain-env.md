@@ -81,6 +81,17 @@ npm i @tauri-apps/plugin-dialog @tauri-apps/plugin-opener
 4. **Vite `build.target` 不能寫死 safari13**：`TAURI_ENV_PLATFORM` 只有 tauri CLI 執行時才有值，單純跑 `npm run build` 會 fallback 成 safari13，esbuild 就噴 `Transforming destructuring to the configured target environment ("safari13") is not supported yet`。改成「非 darwin/linux 一律 `chrome105`」。
 5. **npm 12 預設擋 install script**：`esbuild` 的 postinstall 被列在 allowScripts 未核准清單（有 warning，但 prebuilt 二進位仍可用，目前不影響）。
 
+### shadcn-svelte 1.8.2 實裝補充（2026-12-05）
+
+6. **`init` 必須帶 `--preset`**：1.8 起設計系統改用 preset（`nova, vega, maia, lyra, mira, luma, sera, rhea`），不帶的話會跳 clack 互動問答，非 TTY 環境直接卡死。本次用 `--preset nova`（灰階 neutral、`--radius: 0.625rem`）。
+7. **檔案已存在時會用 clack 問「要不要覆寫」**，非 TTY 可餵答案：`printf 'y\ny\n…' | npx shadcn-svelte@latest init …`（實測有效，exit 0）。
+8. **registry 的 `utils` 會裝一個叫 `cn` 的 npm 套件**（生成的 `src/lib/utils.ts` 是 `export { cn } from "cn";`）。本專案改回自有實作（`clsx` + `tailwind-merge`），保留元件需要的 `WithoutChild` / `WithoutChildren` / `WithoutChildrenOrChild` / `WithElementRef` 型別，並 `npm uninstall cn`。
+9. **依賴版本被改寫**：`tailwind-variants` 從 4.x 降到 `^3.3.1`（registry 元件是 v3 API），另外進來 `bits-ui@^2.23`、`@lucide/svelte@^1.87`、`tw-animate-css@^1.4`、`@fontsource-variable/geist@^5.3`、`@internationalized/date@^3.12`。字型走 fontsource **本地打包**（產出 4 個 woff2 到 `dist/assets`），不依賴網路。
+10. **`app.css` 由 CLI 合併而非蓋掉**：保留原本 `--diff-add` / `--diff-del` 與 `html, body { h-full }`，另外補上 `@import "shadcn-svelte/tailwind.css"`、`@import "tw-animate-css"`、`@custom-variant dark (&:where(.dark, .dark *))` 與一整組 `@theme inline` token。
+11. **已備元件**（`src/lib/components/ui/`，共 66 個 `.svelte`）：`button input separator collapsible scroll-area dialog select dropdown-menu sheet tabs tooltip`。需要的其他元件用 `npx shadcn-svelte@latest add <name>` 補。
+12. 產物大小參考：`vite build` 後 CSS 54.5 KB、JS 173 KB（bits-ui + lucide icon），
+    runtime 煙霧測試（`tauri dev` + `Collapsible` + `Button`）通過，日誌仍可看到 `[ping] frontend invoked with name=Pi desktop`。
+
 ## 風險
 
 1. **Vite 8 + Svelte 5.60 + Tailwind 4 + shadcn-svelte 1.8 是全新組合**，`shadcn-svelte init` 對 Vite 8 可能有相容問題 → 先做 hello-world（一個按鈕＋一個 Tauri command）驗證整條鏈，再寫功能。
