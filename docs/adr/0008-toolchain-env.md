@@ -1,6 +1,6 @@
 # ADR-0008 工具鏈與依賴（2026-12-05 實測）
 
-- 狀態：已查證；尚未安裝任何東西
+- 狀態：已安裝（2026-12-05）；scaffold 已跑通 `tauri dev`
 - 關聯：ADR-0001
 
 ## 本機已具備（實際命令輸出）
@@ -72,6 +72,14 @@ npx shadcn-svelte@latest add collapsible scroll-area dialog select dropdown-menu
 npm i @tauri-apps/api@2.13.0 bits-ui lucide-svelte marked shiki codemirror @codemirror/merge
 npm i @tauri-apps/plugin-dialog @tauri-apps/plugin-opener
 ```
+
+## 實作後修正（2026-12-05 scaffold 驗證時發現，已套用）
+
+1. **Vite 8 必須額外安裝 `esbuild`**：`vite@8` 把 esbuild 列在 peerDependencies（`^0.27.0 || ^0.28.0`），沒裝會直接 `ERR_MODULE_NOT_FOUND: Cannot find package 'esbuild' imported from node_modules/vite/dist/node/chunks/node.js`（`@tailwindcss/node` 也會踩到）。本機裝 `esbuild@0.28.2`。
+2. **TypeScript 要釘 `~6.0.3`**：npm `latest` 已是 `7.0.2`，但 `svelte-check@4.7.9` 的 peer 只到 `^6.0.0`，裝 7 會不相容。
+3. **TS 6 起 `baseUrl` 已 deprecated**：拿掉 `baseUrl` 後 `paths` 必須寫相對路徑（`"./src/lib/*"`），否則 svelte-check 會噴 `Non-relative paths are not allowed when 'baseUrl' is not set`。
+4. **Vite `build.target` 不能寫死 safari13**：`TAURI_ENV_PLATFORM` 只有 tauri CLI 執行時才有值，單純跑 `npm run build` 會 fallback 成 safari13，esbuild 就噴 `Transforming destructuring to the configured target environment ("safari13") is not supported yet`。改成「非 darwin/linux 一律 `chrome105`」。
+5. **npm 12 預設擋 install script**：`esbuild` 的 postinstall 被列在 allowScripts 未核准清單（有 warning，但 prebuilt 二進位仍可用，目前不影響）。
 
 ## 風險
 
