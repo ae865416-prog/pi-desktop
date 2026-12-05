@@ -1,5 +1,7 @@
 mod rpc;
 
+use tauri::Manager;
+
 /// scaffold 驗證用：證明「前端 → invoke → Rust → 回傳」整條鏈是通的。
 #[tauri::command]
 fn ping(name: String) -> String {
@@ -12,6 +14,23 @@ fn ping(name: String) -> String {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .setup(|app| {
+            // 開發期：把視窗實際尺寸／縮放印出來，方便確認 tauri.conf.json 的邏輯像素有沒生效
+            #[cfg(debug_assertions)]
+            if let Some(window) = app.get_webview_window("main") {
+                let size = window.inner_size()?;
+                let scale = window.scale_factor()?;
+                eprintln!(
+                    "[window] inner={}x{} physical, scale={}, logical={:.0}x{:.0}",
+                    size.width,
+                    size.height,
+                    scale,
+                    size.width as f64 / scale,
+                    size.height as f64 / scale
+                );
+            }
+            Ok(())
+        })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(rpc::RpcState::default())

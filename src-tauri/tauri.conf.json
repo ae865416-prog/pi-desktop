@@ -14,11 +14,12 @@
       {
         "label": "main",
         "title": "Pi desktop",
-        "width": 1024,
-        "height": 720,
-        "minWidth": 800,
-        "minHeight": 600,
+        "width": 1800,
+        "height": 1100,
+        "minWidth": 1280,
+        "minHeight": 800,
         "center": true,
+        "maximized": true,
         "resizable": true
       }
     ],
