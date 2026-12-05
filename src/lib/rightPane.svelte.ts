@@ -78,7 +78,10 @@ class RightPaneStore {
   }
 
   /** 開某個檔案（路徑可以是相對工作區或絕對） */
-  async openFile(path: string, options: { switchTab?: boolean } = {}): Promise<void> {
+  async openFile(
+    path: string,
+    options: { switchTab?: boolean } = {},
+  ): Promise<void> {
     const workspace = rpc.cwd;
     if (!workspace) {
       this.error = "還沒綁定工作區";
@@ -88,7 +91,10 @@ class RightPaneStore {
     this.loading = true;
     this.error = null;
     try {
-      const slice = await invoke<FileSlice>("read_workspace_file", { workspace, path });
+      const slice = await invoke<FileSlice>("read_workspace_file", {
+        workspace,
+        path,
+      });
       this.file = slice;
     } catch (e) {
       this.file = null;
@@ -122,6 +128,25 @@ class RightPaneStore {
     this.error = "這個工具沒有檔案路徑可以檢視";
   }
 
+  /** 直接吐一份 patch 到 diff 分頁（左欄「變更」清單點檔名時用） */
+  showPatch(path: string, patch: string): void {
+    settings.toggleRightPane(true);
+    this.error = null;
+    this.diff = { path, patch, sides: parseUnifiedPatch(patch) };
+    this.tab = "diff";
+    // 順手把檔案內容也載進來，side-by-side 才有右邊可對照；載不到（剛刪掉）就算了
+    void this.openFile(path, { switchTab: false }).then(() => {
+      if (!this.file) this.error = null;
+    });
+  }
+
+  /** 顯示錯誤橫幅（例如 git 抓 patch 失敗） */
+  fail(message: string): void {
+    this.loading = false;
+    this.diff = null;
+    this.error = message;
+  }
+
   /** 重新載入目前檔案（agent 改完檔可以按一下） */
   async reload(): Promise<void> {
     if (!this.file) return;
@@ -129,7 +154,10 @@ class RightPaneStore {
   }
 
   /** 在右欄瀏覽器裡渲染工作區的網頁檔（agent 寫完 HTML 就點這個） */
-  async openPreview(path: string, options: { record?: boolean } = {}): Promise<void> {
+  async openPreview(
+    path: string,
+    options: { record?: boolean } = {},
+  ): Promise<void> {
     const workspace = rpc.cwd;
     if (!workspace) {
       this.previewError = "還沒綁定工作區";
@@ -140,7 +168,10 @@ class RightPaneStore {
     this.previewLoading = true;
     this.previewError = null;
     try {
-      const page = await invoke<PreviewPage>("preview_page", { workspace, path });
+      const page = await invoke<PreviewPage>("preview_page", {
+        workspace,
+        path,
+      });
       this.preview = page;
       this.previewNonce += 1;
       this.addressBar = page.path;
@@ -174,6 +205,21 @@ class RightPaneStore {
       return;
     }
     await this.openPreview(raw);
+  }
+
+  /**
+   * 關掉瀏覽器分頁的內容（清掉 iframe 讓 WebView 把資源還回來），分頁本身留著。
+   * 這是使用者要求「可以關閉清空狀態」的那顆按鈕。
+   */
+  closePreview(): void {
+    this.preview = null;
+    this.previewError = null;
+    this.previewLoading = false;
+    this.addressBar = "";
+    this.addressNote = null;
+    this.#history = [];
+    this.#cursor = -1;
+    this.previewNonce += 1;
   }
 
   reloadPreview(): void {

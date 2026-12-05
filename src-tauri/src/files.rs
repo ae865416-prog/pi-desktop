@@ -91,7 +91,7 @@ pub fn read_workspace_file(workspace: String, path: String) -> Result<FileSlice,
     let lines = text.lines().count() as u64;
 
     #[cfg(debug_assertions)]
-    eprintln!(
+    crate::logln!(
         "[files] 讀 {} ({} bytes, truncated={truncated})",
         target.display(),
         metadata.len()
@@ -117,10 +117,8 @@ mod tests {
 
     impl TempWorkspace {
         fn new(tag: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!(
-                "pi-desktop-files-{}-{tag}",
-                std::process::id()
-            ));
+            let dir =
+                std::env::temp_dir().join(format!("pi-desktop-files-{}-{tag}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(dir.join("src")).expect("建立測試工作區");
             fs::write(dir.join("src/main.ts"), "export const a = 1;\n").expect("寫測試檔");
@@ -170,7 +168,10 @@ mod tests {
         let root = temp.path().to_string_lossy().into_owned();
         let error = read_workspace_file(root.clone(), "src/../../outside.txt".into())
             .expect_err("往上跳要擋");
-        assert!(error.contains("不存在") || error.contains("超出工作區"), "{error}");
+        assert!(
+            error.contains("不存在") || error.contains("超出工作區"),
+            "{error}"
+        );
 
         // 真的存在的檔也不行：工作區外面就是外面
         let outside = temp.path().parent().unwrap().join("pi-desktop-outside.txt");
@@ -202,8 +203,11 @@ mod tests {
     fn binary_file_is_refused() {
         let temp = TempWorkspace::new("binary");
         fs::write(temp.path().join("logo.bin"), [0u8, 1, 2, 3]).expect("寫二進位檔");
-        let error = read_workspace_file(temp.path().to_string_lossy().into_owned(), "logo.bin".into())
-            .expect_err("二進位檔要擋");
+        let error = read_workspace_file(
+            temp.path().to_string_lossy().into_owned(),
+            "logo.bin".into(),
+        )
+        .expect_err("二進位檔要擋");
         assert!(error.contains("二進位"), "{error}");
     }
 }

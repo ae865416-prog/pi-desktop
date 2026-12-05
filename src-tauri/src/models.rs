@@ -102,7 +102,10 @@ fn next_response(rx: &mpsc::Receiver<String>, deadline: Instant) -> Option<Value
 }
 
 fn command_of(record: &Value) -> &str {
-    record.get("command").and_then(Value::as_str).unwrap_or_default()
+    record
+        .get("command")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
 }
 
 fn query(child: &mut Child, wanted: Option<&(String, String)>) -> Result<ModelProbe, String> {
@@ -126,8 +129,14 @@ fn query(child: &mut Child, wanted: Option<&(String, String)>) -> Result<ModelPr
     let mut probe = ModelProbe::default();
 
     // 第一批：現況 + 清單（+ 順便送出 set_model）
-    send(&mut stdin, json!({"id": "probe-state", "type": "get_state"}))?;
-    send(&mut stdin, json!({"id": "probe-models", "type": "get_available_models"}))?;
+    send(
+        &mut stdin,
+        json!({"id": "probe-state", "type": "get_state"}),
+    )?;
+    send(
+        &mut stdin,
+        json!({"id": "probe-models", "type": "get_available_models"}),
+    )?;
     if let Some((provider, id)) = wanted {
         send(
             &mut stdin,
@@ -164,7 +173,11 @@ fn query(child: &mut Child, wanted: Option<&(String, String)>) -> Result<ModelPr
             "set_model" => {
                 got_set = true;
                 // set_model 的回應本體就是「切換後」的模型物件（docs/rpc-commands.md）
-                if record.get("success").and_then(Value::as_bool).unwrap_or(false) {
+                if record
+                    .get("success")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                {
                     if let Some(model) = record.get("data").filter(|d| !d.is_null()) {
                         probe.current = Some(model.clone());
                     }
@@ -253,6 +266,9 @@ mod tests {
             .and_then(Value::as_str)
             .unwrap_or_default();
         assert_eq!(current_id, pick.1, "set_model 沒生效，current 是別顆");
-        assert!(!probe.thinking_levels.is_empty(), "指定的模型也要有思考等級");
+        assert!(
+            !probe.thinking_levels.is_empty(),
+            "指定的模型也要有思考等級"
+        );
     }
 }

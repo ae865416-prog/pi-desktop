@@ -1,4 +1,5 @@
 mod files;
+mod git;
 mod models;
 mod preview;
 mod rpc;
@@ -6,12 +7,27 @@ mod window_state;
 
 use tauri::Manager;
 
+/// 開發期除錯訊息：GUI 模式沒有主控台，統一丟到 `%TEMP%\pi-desktop.log`，
+/// 正式建置什麼都不寫（也才不會留 console window）。
+#[macro_export]
+macro_rules! logln {
+    ($($arg:tt)*) => {{
+        #[cfg(debug_assertions)]
+        {
+            use std::io::Write as _;
+            let path = std::env::temp_dir().join("pi-desktop.log");
+            if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+                let _ = writeln!(file, $($arg)*);
+            }
+        }
+    }};
+}
+
 /// scaffold 驗證用：證明「前端 → invoke → Rust → 回傳」整條鏈是通的。
 #[tauri::command]
 fn ping(name: String) -> String {
     // 開發期日誌：讓 `tauri dev` 的終端機看得到前端真的打進來了（IPC 煙霧測試）
-    #[cfg(debug_assertions)]
-    eprintln!("[ping] frontend invoked with name={name}");
+    crate::logln!("[ping] frontend invoked with name={name}");
     format!("pong from rust: {name}")
 }
 
@@ -48,11 +64,10 @@ pub fn run() {
                 window_state::watch(&window);
 
                 // 開發期：把視窗實際尺寸／縮放印出來，方便確認 tauri.conf.json 的邏輯像素有沒生效
-                #[cfg(debug_assertions)]
                 {
                     let size = window.inner_size()?;
                     let scale = window.scale_factor()?;
-                    eprintln!(
+                    crate::logln!(
                         "[window] inner={}x{} physical, scale={}, logical={:.0}x{:.0}",
                         size.width,
                         size.height,
@@ -79,9 +94,20 @@ pub fn run() {
             rpc::rpc_pid,
             rpc::rpc_set_tier,
             files::read_workspace_file,
+            git::git_changes,
+            git::git_diff,
             models::probe_models,
             preview::preview_page
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|app_handle, event| {
+            // 視窗關掉要把 pi 子進程一起收掉，不然它會變孤兒繼續跑（還繼續燒模型）
+            if matches!(
+                event,
+                tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
+            ) {
+                rpc::kill_child(app_handle);
+            }
+        });
 }

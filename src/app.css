@@ -149,3 +149,49 @@
 		@apply font-sans;
   }
 }
+
+/* 捲軸：WebView2 預設是亮色（白底），跟深色主題打架，這裡統一改成透明底＋淡色拇指。
+   要完全看不到的用 `.no-scrollbar`（訊息區、思考內容）。 */
+@layer base {
+  /* 讓原生控制項（捲軸、輸入框、選單）也走深色 */
+  .dark {
+    color-scheme: dark;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in oklch, var(--foreground) 22%, transparent) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  *::-webkit-scrollbar-track,
+  *::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background: color-mix(in oklch, var(--foreground) 20%, transparent);
+    border-radius: 9999px;
+    border: 2px solid transparent;
+    background-clip: padding-box;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background: color-mix(in oklch, var(--foreground) 34%, transparent);
+    background-clip: padding-box;
+  }
+
+  /* 直接隱藏（訊息區、思考內容） */
+  .no-scrollbar {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+}

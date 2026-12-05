@@ -62,7 +62,12 @@ pub enum Tier {
 
 impl Tier {
     pub fn parse(raw: Option<&str>) -> Self {
-        match raw.unwrap_or("confirm").trim().to_ascii_lowercase().as_str() {
+        match raw
+            .unwrap_or("confirm")
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
             "readonly" | "read-only" | "read_only" => Tier::ReadOnly,
             "full" | "all" | "unrestricted" => Tier::Full,
             _ => Tier::Confirm,
@@ -217,9 +222,8 @@ pub fn rpc_start(
 
     // 權限檔先寫好，extension 啟動後第一次 tool_call 就會讀到
     let wanted_tier = Tier::parse(tier.as_deref());
-    let extension = resolve_gate_extension(&app).ok_or_else(|| {
-        "找不到 extensions/pi-desktop-gate.ts，無法套用權限限制".to_string()
-    })?;
+    let extension = resolve_gate_extension(&app)
+        .ok_or_else(|| "找不到 extensions/pi-desktop-gate.ts，無法套用權限限制".to_string())?;
     let gate_file = gate_file_path(&app)?;
     write_gate_tier(&gate_file, wanted_tier)?;
     let gate = GateSetup {
@@ -294,11 +298,45 @@ pub fn rpc_send(state: State<'_, RpcState>, line: String) -> Result<(), String> 
         .map_err(|e| format!("寫入 pi 失敗：{e}"))
 }
 
+/// 收掉目前的 pi 子進程（不經過前端，AppHandle 版本；關窗時用）。
+/// Windows 上 pi.exe 是 bun 的啟動殼，殼死了 node 小孩還在，所以連小孩一起砍。
+pub fn kill_child(app: &AppHandle) {
+    use tauri::Manager as _;
+    let Some(state) = app.try_state::<RpcState>() else {
+        return;
+    };
+    let Ok(mut guard) = state.0.lock() else {
+        return;
+    };
+    if let Some(mut session) = guard.take() {
+        kill_tree(session.pid);
+        let _ = session.child.kill();
+        let _ = session.child.wait();
+    }
+}
+
+#[cfg(windows)]
+fn kill_tree(pid: u32) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let _ = std::process::Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+}
+
+#[cfg(not(windows))]
+fn kill_tree(_pid: u32) {}
+
 /// 收掉 pi 子進程。
 #[tauri::command]
 pub fn rpc_stop(state: State<'_, RpcState>) -> Result<(), String> {
     let mut guard = state.0.lock().map_err(|_| "RPC 狀態鎖壞了".to_string())?;
     if let Some(mut session) = guard.take() {
+        // 先連小孩一起砍（bun 啟動殼 → node），再收殼本身
+        kill_tree(session.pid);
         let _ = session.child.kill();
         let _ = session.child.wait();
     }
@@ -341,7 +379,7 @@ fn spawn_stdout_reader(
                     }
                     let line = String::from_utf8_lossy(&buf).into_owned();
                     #[cfg(debug_assertions)]
-                    eprintln!("[rpc] {}", truncate_for_log(&line));
+                    crate::logln!("[rpc] {}", truncate_for_log(&line));
                     let payload = match serde_json::from_str::<serde_json::Value>(&line) {
                         Ok(value) => RecordPayload::Json(value),
                         Err(_) => RecordPayload::Raw(line),
@@ -382,7 +420,7 @@ fn spawn_stderr_reader(app: AppHandle, stream: impl Read + Send + 'static) {
                     }
                     let line = String::from_utf8_lossy(&buf).into_owned();
                     #[cfg(debug_assertions)]
-                    eprintln!("[rpc:stderr] {}", truncate_for_log(&line));
+                    crate::logln!("[rpc:stderr] {}", truncate_for_log(&line));
                     let _ = app.emit(EVENT_STDERR, line);
                 }
                 Err(_) => break,
@@ -489,12 +527,24 @@ mod tests {
 
         // confirm／full 不加 --tools
         for tier in [Tier::Confirm, Tier::Full] {
-            let cmd = build_pi_command("pi", &cwd, None, &[], Some(&GateSetup { tier, ..gate.clone() }));
+            let cmd = build_pi_command(
+                "pi",
+                &cwd,
+                None,
+                &[],
+                Some(&GateSetup {
+                    tier,
+                    ..gate.clone()
+                }),
+            );
             let args: Vec<String> = cmd
                 .get_args()
                 .map(|a| a.to_string_lossy().into_owned())
                 .collect();
-            assert!(!args.iter().any(|a| a == "--tools"), "{tier:?} 不該有 --tools");
+            assert!(
+                !args.iter().any(|a| a == "--tools"),
+                "{tier:?} 不該有 --tools"
+            );
         }
     }
 

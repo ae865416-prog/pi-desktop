@@ -176,10 +176,18 @@ class RpcStore {
   streaming = $state(false);
   items = $state<ChatItem[]>([]);
   contextUsage = $state<ContextUsage | null>(null);
+  /** 第幾輪（使用者送出第幾次） */
+  turn = $state(0);
+  /** 這一輪的第幾個動作（助理訊息 + 工具呼叫） */
+  step = $state(0);
+  /** 這一輪什麼時候開始（ms）；null = 沒在跑 */
+  runStartedAt = $state<number | null>(null);
+  /** 上一輪實際耗時（ms） */
+  lastRunMs = $state<number | null>(null);
   error = $state<string | null>(null);
   stderr = $state<string[]>([]);
   statusText = $state<string | null>(null);
-  tier = $state<Tier>("confirm");
+  tier = $state<Tier>("full");
   pending = $state<PendingUi | null>(null);
 
   #unlisten: UnlistenFn[] = [];
@@ -188,6 +196,8 @@ class RpcStore {
   /** 這次會話已經套過思考強度／模型偏好了嗎 */
   #thinkingApplied = false;
   #modelApplied = false;
+  /** 串流中定期問一次上下文用量（只在 agent 跑的時候開） */
+  #usageTimer: ReturnType<typeof setInterval> | null = null;
 
   /** 目前模型在清單裡的那筆（拿 thinkingLevelMap 用） */
   get currentModelInfo(): ModelInfo | null {
@@ -326,7 +336,27 @@ class RpcStore {
     await invoke("rpc_send", { line: JSON.stringify(payload) });
   }
 
+  /** 串流中每 1.2 秒抓一次用量，讓上下文統計是「實時」而不是整輪跑完才跳一次 */
+  #startUsageTicker(): void {
+    if (this.#usageTimer !== null) return;
+    this.#usageTimer = setInterval(() => {
+      if (!this.running) {
+        this.#stopUsageTicker();
+        return;
+      }
+      void this.request("get_session_stats").catch(() => {});
+    }, 1200);
+  }
+
+  #stopUsageTicker(): void {
+    if (this.#usageTimer !== null) {
+      clearInterval(this.#usageTimer);
+      this.#usageTimer = null;
+    }
+  }
+
   async stop(): Promise<void> {
+    this.#stopUsageTicker();
     try {
       if (this.running) await invoke("rpc_stop");
     } catch {
@@ -428,6 +458,8 @@ class RpcStore {
         this.running = false;
         this.streaming = false;
         this.pid = null;
+        this.runStartedAt = null;
+        this.#stopUsageTicker();
         this.statusText = `pi 已結束（exit ${event.payload?.code ?? "?"}）`;
       }),
     );
@@ -458,6 +490,10 @@ class RpcStore {
     this.commands = [];
     this.statusText = null;
     this.streaming = false;
+    this.turn = 0;
+    this.step = 0;
+    this.runStartedAt = null;
+    this.lastRunMs = null;
     this.#thinkingApplied = false;
     this.#modelApplied = false;
   }
@@ -494,6 +530,8 @@ class RpcStore {
   }
 
   #pushUser(text: string, images: number): void {
+    this.turn += 1;
+    this.step = 0;
     this.items = [
       ...this.items,
       {
@@ -508,6 +546,7 @@ class RpcStore {
   }
 
   #startAssistant(): number {
+    this.step += 1;
     const index = this.items.length;
     this.items = [
       ...this.items,
@@ -539,9 +578,16 @@ class RpcStore {
         break;
       case "agent_start":
         this.streaming = true;
+        if (this.runStartedAt === null) this.runStartedAt = Date.now();
+        this.#startUsageTicker();
         break;
       case "agent_settled":
         this.streaming = false;
+        if (this.runStartedAt !== null) {
+          this.lastRunMs = Date.now() - this.runStartedAt;
+          this.runStartedAt = null;
+        }
+        this.#stopUsageTicker();
         for (const item of this.items) {
           if (item.role === "assistant" && item.streaming) item.streaming = false;
         }
@@ -671,6 +717,7 @@ class RpcStore {
   }
 
   #onToolStart(record: RpcRecord): void {
+    this.step += 1;
     const toolName =
       (typeof record.toolName === "string" && record.toolName) ||
       (typeof record.name === "string" && record.name) ||

@@ -66,7 +66,8 @@ pub fn store(app: &AppHandle, state: &WindowState) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("建立設定目錄失敗：{e}"))?;
     }
-    let body = serde_json::to_string_pretty(state).map_err(|e| format!("序列化視窗狀態失敗：{e}"))?;
+    let body =
+        serde_json::to_string_pretty(state).map_err(|e| format!("序列化視窗狀態失敗：{e}"))?;
     fs::write(path, format!("{body}\n")).map_err(|e| format!("寫入 window.json 失敗：{e}"))
 }
 
@@ -142,7 +143,7 @@ pub fn restore(window: &WebviewWindow) {
     };
     if !is_reachable(&saved, &monitor_rects(window)) {
         #[cfg(debug_assertions)]
-        eprintln!("[window] 上次的位置不在任何螢幕上，退回預設值：{saved:?}");
+        crate::logln!("[window] 上次的位置不在任何螢幕上，退回預設值：{saved:?}");
         return;
     }
     let _ = window.set_position(PhysicalPosition::new(saved.x, saved.y));
@@ -160,7 +161,7 @@ pub fn restore(window: &WebviewWindow) {
         }
     }
     #[cfg(debug_assertions)]
-    eprintln!("[window] 還原上次幾何：{saved:?}");
+    crate::logln!("[window] 還原上次幾何：{saved:?}");
 }
 
 fn save_now(window: &WebviewWindow) {
@@ -179,7 +180,7 @@ fn save_now(window: &WebviewWindow) {
     }
     if let Err(error) = store(window.app_handle(), &state) {
         #[cfg(debug_assertions)]
-        eprintln!("[window] 存視窗狀態失敗：{error}");
+        crate::logln!("[window] 存視窗狀態失敗：{error}");
     }
 }
 

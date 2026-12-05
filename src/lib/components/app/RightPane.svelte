@@ -5,6 +5,7 @@
   import PanelRightClose from "@lucide/svelte/icons/panel-right-close";
   import RefreshCw from "@lucide/svelte/icons/refresh-cw";
   import RotateCw from "@lucide/svelte/icons/rotate-cw";
+  import X from "@lucide/svelte/icons/x";
   import { mountMerge, mountViewer, type MountedViewer } from "$lib/codemirror.js";
   import { rightPane, type PreviewPage } from "$lib/rightPane.svelte.js";
   import { settings } from "$lib/settings.svelte.js";
@@ -244,6 +245,15 @@
         title="開啟"
       >
         <ArrowUpRight class="size-3.5" />
+      </button>
+      <button
+        type="button"
+        class="rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-30"
+        title="關閉並清空瀏覽器（釋放記憶體）"
+        disabled={!rightPane.preview && !rightPane.previewError}
+        onclick={() => rightPane.closePreview()}
+      >
+        <X class="size-3.5" />
       </button>
     </form>
   {/if}

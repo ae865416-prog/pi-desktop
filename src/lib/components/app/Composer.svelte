@@ -128,11 +128,47 @@
     }
   }
 
+  const tierLabel = (value: Tier): string =>
+    tierOptions.find((option) => option.value === value)?.label ?? value;
+
   function formatTokens(value: number | null | undefined): string {
     if (value === null || value === undefined) return "—";
+    // 1000.0K 很難讀，直接進位成 M
+    if (value >= 1_000_000) {
+      return `${(value / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+    }
     if (value >= 1000) return `${(value / 1000).toFixed(1)}k`;
     return String(value);
   }
+
+  /** 正在跑就每 200ms 更新一次計時（agent 回報結束才停） */
+  let now = $state(Date.now());
+  const timerRunning = $derived(rpc.runStartedAt !== null || rpc.streaming);
+  $effect(() => {
+    if (!timerRunning) return;
+    now = Date.now();
+    const timer = setInterval(() => {
+      now = Date.now();
+    }, 200);
+    return () => clearInterval(timer);
+  });
+
+  function formatDuration(ms: number): string {
+    const total = Math.max(0, Math.round(ms / 1000));
+    const hours = Math.floor(total / 3600);
+    const minutes = Math.floor((total % 3600) / 60);
+    const seconds = total % 60;
+    const pad = (value: number) => String(value).padStart(2, "0");
+    return hours > 0
+      ? `${hours}:${pad(minutes)}:${pad(seconds)}`
+      : `${minutes}:${pad(seconds)}`;
+  }
+
+  const elapsedLabel = $derived.by(() => {
+    if (rpc.runStartedAt !== null) return formatDuration(now - rpc.runStartedAt);
+    if (rpc.lastRunMs !== null) return formatDuration(rpc.lastRunMs);
+    return "";
+  });
 
   // 模型清單是 App.svelte 開場就抓的；這裡只是保險（例如熱更新後 store 被重建）
   onMount(() => {
@@ -217,20 +253,32 @@
       </div>
     {/if}
     <div class="flex flex-wrap items-center gap-x-2 gap-y-1 pt-1 text-xs text-muted-foreground">
-      <div class="flex items-center rounded-md border border-border p-0.5" role="group" aria-label="權限">
-        {#each tierOptions as option (option.value)}
-          <button
-            type="button"
-            class="rounded px-2 py-0.5 text-[11px] transition-colors {rpc.tier === option.value
-              ? 'bg-primary text-primary-foreground'
-              : 'hover:text-foreground'}"
-            title={option.hint}
-            onclick={() => void rpc.setTier(option.value)}
-          >
-            {option.label}
-          </button>
-        {/each}
-      </div>
+      <!-- 權限：三段收成一個「往上展開」的選單，按鈕文字就是目前這一段 -->
+      <Select.Root
+        type="single"
+        value={rpc.tier}
+        onValueChange={(value) => {
+          if (typeof value === "string") void rpc.setTier(value as Tier);
+        }}
+      >
+        <Select.Trigger
+          size="sm"
+          class="h-6 gap-0.5 px-1.5 text-[11px]"
+          title={tierOptions.find((option) => option.value === rpc.tier)?.hint ?? "權限"}
+        >
+          {tierLabel(rpc.tier)}
+        </Select.Trigger>
+        <Select.Content side="top">
+          {#each tierOptions as option (option.value)}
+            <Select.Item value={option.value} label={option.label}>
+              <div class="flex flex-col">
+                <span>{option.label}</span>
+                <span class="text-[10px] text-muted-foreground">{option.hint}</span>
+              </div>
+            </Select.Item>
+          {/each}
+        </Select.Content>
+      </Select.Root>
       <span class="flex items-center gap-1">
         <span class="h-1 w-16 overflow-hidden rounded-full bg-muted">
           <span
@@ -242,6 +290,15 @@
           rpc.contextUsage?.contextWindow,
         )}
       </span>
+      {#if rpc.turn > 0}
+        <span class="flex items-center gap-1 tabular-nums" title="第幾輪／這一輪第幾個動作">
+          <span>第 {rpc.turn} 輪</span>
+          <span>· 第 {rpc.step} 步</span>
+          {#if elapsedLabel}
+            <span>· {elapsedLabel}</span>
+          {/if}
+        </span>
+      {/if}
       <div class="ml-auto flex items-center gap-1.5">
         {#if rpc.models.length}
           <Select.Root

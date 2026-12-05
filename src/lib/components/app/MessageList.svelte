@@ -2,12 +2,38 @@
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
   import FileDiff from "@lucide/svelte/icons/file-diff";
   import Globe from "@lucide/svelte/icons/globe";
+  import { tick } from "svelte";
   import * as Collapsible from "$lib/components/ui/collapsible/index.js";
   import { patchStat } from "$lib/diff.js";
   import { isWebPage, rightPane } from "$lib/rightPane.svelte.js";
   import { rpc, type ChatItem } from "$lib/rpc.svelte.js";
 
   let openThinking = $state(true);
+
+  /** 訊息區的捲動容器：新內容進來要自動跟到最新 */
+  let scroller = $state<HTMLDivElement | null>(null);
+  /** 使用者往上捲就先不要搶他的畫面，回到接近底部才恢復跟隨 */
+  let follow = $state(true);
+
+  function onScroll(): void {
+    const el = scroller;
+    if (!el) return;
+    follow = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+  }
+
+  // 串流時 text／thinking 會一直長，這裡把「最後一則的長度」也當成依賴，
+  // 長度變了就再貼回底部；使用者自己往上捲（follow = false）就不動。
+  $effect(() => {
+    const tail = rpc.items[rpc.items.length - 1];
+    const tailLength = (tail?.text?.length ?? 0) + (tail?.thinking?.length ?? 0);
+    void rpc.items.length;
+    void tailLength;
+    if (!follow) return;
+    void tick().then(() => {
+      const el = scroller;
+      if (follow && el) el.scrollTop = el.scrollHeight;
+    });
+  });
 
   /** 工具卡上顯示的路徑：優先取 args.path，沒有就不顯示 */
   function toolPath(item: ChatItem): string | null {
@@ -32,7 +58,11 @@
   }
 </script>
 
-<div class="min-h-0 flex-1 overflow-y-auto selectable px-4 py-3 text-sm">
+<div
+  bind:this={scroller}
+  onscroll={onScroll}
+  class="no-scrollbar min-h-0 flex-1 overflow-y-auto selectable px-4 py-3 text-sm"
+>
   {#if !rpc.items.length && !rpc.error}
     <p class="text-muted-foreground">
       綁定工作區後按「新會話」，這裡會顯示 agent 的訊息、思考與工具呼叫。
@@ -49,7 +79,9 @@
     {#each rpc.items as item (item.id)}
       {#if item.role === "user"}
         <div class="flex justify-end">
-          <div class="max-w-[85%] break-words rounded-lg bg-primary px-3 py-2 text-primary-foreground">
+          <div
+            class="max-w-[85%] break-words rounded-lg border border-border bg-secondary px-3 py-2 text-secondary-foreground"
+          >
             {item.text}
           </div>
         </div>
@@ -111,7 +143,7 @@
               </Collapsible.Trigger>
               <Collapsible.Content>
                 <div
-                  class="max-h-64 overflow-y-auto border-t border-border px-3 py-2 text-xs whitespace-pre-wrap text-muted-foreground"
+                  class="no-scrollbar max-h-64 overflow-y-auto border-t border-border px-3 py-2 text-xs whitespace-pre-wrap text-muted-foreground"
                 >
                   {item.thinking}
                 </div>

@@ -173,7 +173,11 @@ fn mime_for(path: &Path) -> &'static str {
 
 /// 檔案所在資料夾換成 `<base href>` 用的網址（結尾一定有 `/`）
 fn base_url(root: &Path, relative_path: &str) -> String {
-    let mut url = format!("{}/{}", origin(), encode_base64url(root.to_string_lossy().as_bytes()));
+    let mut url = format!(
+        "{}/{}",
+        origin(),
+        encode_base64url(root.to_string_lossy().as_bytes())
+    );
     let parent = Path::new(relative_path).parent();
     if let Some(parent) = parent {
         if !parent.as_os_str().is_empty() {
@@ -202,7 +206,7 @@ pub fn preview_page(workspace: String, path: String) -> Result<PreviewInfo, Stri
     } = read_workspace_file(workspace, path)?;
 
     #[cfg(debug_assertions)]
-    eprintln!("[preview] {relative_path} ({size} bytes, truncated={truncated})");
+    crate::logln!("[preview] {relative_path} ({size} bytes, truncated={truncated})");
 
     Ok(PreviewInfo {
         origin: origin().to_string(),
@@ -222,7 +226,8 @@ fn parse_uri(uri_path: &str) -> Result<(PathBuf, String), String> {
         None => (trimmed, ""),
     };
     let root_bytes = decode_base64url(root_part).ok_or_else(|| "工作區參數壞了".to_string())?;
-    let root = PathBuf::from(String::from_utf8(root_bytes).map_err(|_| "工作區參數壞了".to_string())?);
+    let root =
+        PathBuf::from(String::from_utf8(root_bytes).map_err(|_| "工作區參數壞了".to_string())?);
     let relative = decode_percent(rest);
     Ok((root, relative))
 }
@@ -245,7 +250,11 @@ pub fn handle<R: Runtime>(
         Ok(parsed) => parsed,
         Err(error) => return error_response(StatusCode::BAD_REQUEST, &error),
     };
-    let relative = if relative.is_empty() { "index.html".to_string() } else { relative };
+    let relative = if relative.is_empty() {
+        "index.html".to_string()
+    } else {
+        relative
+    };
 
     let target = match resolve_in_workspace(&root, &relative) {
         Ok(target) => target,
@@ -262,14 +271,21 @@ pub fn handle<R: Runtime>(
 
     let metadata = match fs::metadata(&target) {
         Ok(metadata) => metadata,
-        Err(error) => return error_response(StatusCode::NOT_FOUND, &format!("讀不到檔案資訊：{error}")),
+        Err(error) => {
+            return error_response(StatusCode::NOT_FOUND, &format!("讀不到檔案資訊：{error}"))
+        }
     };
     if metadata.len() > MAX_BYTES {
         return error_response(StatusCode::PAYLOAD_TOO_LARGE, "檔案太大，不預覽");
     }
     let bytes = match fs::read(&target) {
         Ok(bytes) => bytes,
-        Err(error) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, &format!("讀檔失敗：{error}")),
+        Err(error) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("讀檔失敗：{error}"),
+            )
+        }
     };
 
     Response::builder()
@@ -311,7 +327,10 @@ mod tests {
 
     #[test]
     fn mime_follows_extension() {
-        assert_eq!(mime_for(Path::new("a/index.html")), "text/html; charset=utf-8");
+        assert_eq!(
+            mime_for(Path::new("a/index.html")),
+            "text/html; charset=utf-8"
+        );
         assert_eq!(mime_for(Path::new("a/x.SVG")), "image/svg+xml");
         assert_eq!(mime_for(Path::new("a/noext")), "application/octet-stream");
     }
@@ -320,7 +339,10 @@ mod tests {
     fn base_url_points_at_the_file_directory() {
         let url = base_url(Path::new("C:\\work\\專案"), "docs/子目錄/index.html");
         assert!(url.ends_with("/docs/%E5%AD%90%E7%9B%AE%E9%8C%84/"), "{url}");
-        assert!(url.starts_with("http://pi-file.localhost/") || url.starts_with("pi-file://localhost/"), "{url}");
+        assert!(
+            url.starts_with("http://pi-file.localhost/") || url.starts_with("pi-file://localhost/"),
+            "{url}"
+        );
 
         let root_url = base_url(Path::new("C:\\work"), "index.html");
         let encoded = encode_base64url("C:\\work".as_bytes());
