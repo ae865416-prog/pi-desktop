@@ -1,4 +1,5 @@
 mod rpc;
+mod window_state;
 
 use tauri::Manager;
 
@@ -15,25 +16,31 @@ fn ping(name: String) -> String {
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
-            // 開發期：把視窗實際尺寸／縮放印出來，方便確認 tauri.conf.json 的邏輯像素有沒生效
-            #[cfg(debug_assertions)]
             if let Some(window) = app.get_webview_window("main") {
-                let size = window.inner_size()?;
-                let scale = window.scale_factor()?;
-                eprintln!(
-                    "[window] inner={}x{} physical, scale={}, logical={:.0}x{:.0}",
-                    size.width,
-                    size.height,
-                    scale,
-                    size.width as f64 / scale,
-                    size.height as f64 / scale
-                );
+                window_state::restore(&window);
+                window_state::watch(&window);
+
+                // 開發期：把視窗實際尺寸／縮放印出來，方便確認 tauri.conf.json 的邏輯像素有沒生效
+                #[cfg(debug_assertions)]
+                {
+                    let size = window.inner_size()?;
+                    let scale = window.scale_factor()?;
+                    eprintln!(
+                        "[window] inner={}x{} physical, scale={}, logical={:.0}x{:.0}",
+                        size.width,
+                        size.height,
+                        scale,
+                        size.width as f64 / scale,
+                        size.height as f64 / scale
+                    );
+                }
             }
             Ok(())
         })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(rpc::RpcState::default())
+        .manage(window_state::WindowStateStore::default())
         .invoke_handler(tauri::generate_handler![
             ping,
             rpc::rpc_start,

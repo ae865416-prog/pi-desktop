@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { settings } from "$lib/settings.svelte.js";
 
 /** pi 的 RPC 記錄（docs/rpc.md）：response / session 事件 / extension_ui_request */
 type RpcRecord = Record<string, unknown>;
@@ -29,6 +30,29 @@ export type RpcStartInfo = { pid: number; bin: string; cwd: string; tier: Tier }
 
 /** 權限三段（ADR-0003） */
 export type Tier = "readonly" | "confirm" | "full";
+
+/** 模型資訊，取 `get_available_models`／`get_state` 回傳的 model 物件。 */
+export type ModelInfo = {
+  id: string;
+  name: string;
+  provider: string;
+  reasoning: boolean;
+  contextWindow: number;
+};
+
+function toModelInfo(raw: unknown): ModelInfo | null {
+  const model = (raw ?? {}) as Record<string, unknown>;
+  const id = typeof model.id === "string" ? model.id : null;
+  const provider = typeof model.provider === "string" ? model.provider : null;
+  if (!id || !provider) return null;
+  return {
+    id,
+    name: typeof model.name === "string" && model.name ? model.name : id,
+    provider,
+    reasoning: model.reasoning === true,
+    contextWindow: typeof model.contextWindow === "number" ? model.contextWindow : 0,
+  };
+}
 
 /** pi 來的 extension_ui_request，要等使用者回答 */
 export type PendingUi = {
@@ -76,7 +100,11 @@ class RpcStore {
   cwd = $state<string | null>(null);
   sessionId = $state<string | null>(null);
   model = $state<string | null>(null);
+  modelId = $state<string | null>(null);
+  modelProvider = $state<string | null>(null);
+  models = $state<ModelInfo[]>([]);
   thinkingLevel = $state<string | null>(null);
+  thinkingLevels = $state<string[]>([]);
   streaming = $state(false);
   items = $state<ChatItem[]>([]);
   contextUsage = $state<ContextUsage | null>(null);
@@ -89,6 +117,9 @@ class RpcStore {
   #unlisten: UnlistenFn[] = [];
   #seq = 0;
   #requestSeq = 0;
+  /** 這次會話已經套過思考強度／模型偏好了嗎 */
+  #thinkingApplied = false;
+  #modelApplied = false;
 
   /** 綁定工作區並開一個新的 pi 會話（會先收掉舊的）。 */
   async start(cwd: string, tier: Tier = this.tier): Promise<void> {
@@ -104,6 +135,8 @@ class RpcStore {
       this.cwd = info.cwd;
       this.tier = info.tier;
       await this.request("get_state");
+      await this.request("get_available_models");
+      await this.request("get_available_thinking_levels");
     } catch (e) {
       this.error = e instanceof Error ? e.message : String(e);
       this.running = false;
@@ -120,6 +153,35 @@ class RpcStore {
       await invoke("rpc_set_tier", { tier });
     } catch (e) {
       this.tier = previous;
+      this.error = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  /** 換模型（思考等級可能跟著被 pi 調整，所以順便重抓一次）。 */
+  async setModel(provider: string, id: string): Promise<void> {
+    settings.setModel({ provider, id });
+    if (!this.running) return;
+    if (this.modelId === id && this.modelProvider === provider) return;
+    this.error = null;
+    try {
+      await this.request("set_model", { provider, modelId: id });
+    } catch (e) {
+      this.error = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  /** 換思考強度（下一則訊息生效）。 */
+  async setThinkingLevel(level: string): Promise<void> {
+    settings.setThinkingLevel(level);
+    if (!this.running) return;
+    if (this.thinkingLevel === level) return;
+    const previous = this.thinkingLevel;
+    this.thinkingLevel = level;
+    this.error = null;
+    try {
+      await this.request("set_thinking_level", { level });
+    } catch (e) {
+      this.thinkingLevel = previous;
       this.error = e instanceof Error ? e.message : String(e);
     }
   }
@@ -211,9 +273,45 @@ class RpcStore {
     this.contextUsage = null;
     this.sessionId = null;
     this.model = null;
+    this.modelId = null;
+    this.modelProvider = null;
     this.thinkingLevel = null;
+    this.thinkingLevels = [];
     this.statusText = null;
     this.streaming = false;
+    this.#thinkingApplied = false;
+    this.#modelApplied = false;
+  }
+
+  #applyModel(raw: unknown): void {
+    const info = toModelInfo(raw);
+    if (!info) return;
+    this.model = info.name;
+    this.modelId = info.id;
+    this.modelProvider = info.provider;
+    const index = this.models.findIndex((m) => m.provider === info.provider && m.id === info.id);
+    if (index < 0) this.models = [...this.models, info];
+  }
+
+  /** 開會話時把思考強度調到偏好值（預設 low），只套一次，之後尊重使用者。 */
+  #applyThinkingPreference(levels: string[]): void {
+    if (this.#thinkingApplied) return;
+    this.#thinkingApplied = true;
+    const wanted = settings.thinkingLevel;
+    if (!levels.includes(wanted) || this.thinkingLevel === wanted) return;
+    void this.setThinkingLevel(wanted);
+  }
+
+  /** 把上次關程式前用的模型套回來（清單裡沒有就跳過，不要亂換）。 */
+  #applyModelPreference(): void {
+    if (this.#modelApplied) return;
+    this.#modelApplied = true;
+    const wanted = settings.model;
+    if (!wanted) return;
+    if (this.modelId === wanted.id && this.modelProvider === wanted.provider) return;
+    const available = this.models.some((m) => m.provider === wanted.provider && m.id === wanted.id);
+    if (!available) return;
+    void this.setModel(wanted.provider, wanted.id);
   }
 
   #pushUser(text: string, images: number): void {
@@ -301,13 +399,28 @@ class RpcStore {
     }
     const data = (record.data ?? {}) as Record<string, unknown>;
     if (command === "get_state") {
-      const model = data.model as { id?: string; name?: string; provider?: string } | undefined;
-      if (model) {
-        this.model = model.name ?? model.id ?? null;
-      }
+      this.#applyModel(data.model);
       if (typeof data.thinkingLevel === "string") this.thinkingLevel = data.thinkingLevel;
       if (typeof data.sessionId === "string") this.sessionId = data.sessionId;
       if (typeof data.isStreaming === "boolean") this.streaming = data.isStreaming;
+    }
+    if (command === "get_available_models") {
+      const list = Array.isArray(data.models) ? data.models : [];
+      this.models = list.map(toModelInfo).filter((m): m is ModelInfo => m !== null);
+      this.#applyModelPreference();
+    }
+    if (command === "set_model") {
+      this.#applyModel(record.data);
+      // 換模型後可用的思考等級可能不一樣，重新同步一次
+      void this.request("get_available_thinking_levels").catch(() => {});
+      void this.request("get_state").catch(() => {});
+    }
+    if (command === "get_available_thinking_levels") {
+      const levels = Array.isArray(data.levels)
+        ? data.levels.filter((level): level is string => typeof level === "string")
+        : [];
+      this.thinkingLevels = levels;
+      this.#applyThinkingPreference(levels);
     }
     if (command === "get_session_stats") {
       const usage = data.contextUsage as ContextUsage | undefined;

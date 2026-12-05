@@ -1,6 +1,6 @@
 # ADR-0007 版面結構與高 DPI 規則
 
-- 狀態：已決定（2026-12-05）；尚未實作
+- 狀態：已決定（2026-12-05）；實作見下方「實作後修正」
 - 依據：專案 `AGENTS.md`（跨解析度與高 DPI 自適應開發規範）
 
 ## 版面（三欄，參考截圖）
@@ -60,3 +60,12 @@
 ## 字型
 
 介面字用系統字（`ui-sans-serif`），程式碼用 `ui-monospace`；不要為此多載 1MB 的 webfont（Windows 內建 Consolas／Cascadia 已足夠）。
+
+## 視窗幾何記憶（2026-12-05 實作）
+
+- 存檔位置：`<app_config_dir>/window.json`（`src-tauri/src/window_state.rs`），欄位 `{x, y, width, height, maximized}`。
+- **一律實際像素**：`outer_position()` + `inner_size()`；`tauri.conf.json` 的 `1800×1100` 是「第一次開的預設」，有存檔就被覆蓋。
+- 還原門檻：把左上角往內縮 40px 後必須落在任一顆螢幕內，否則整份丟掉、交回 `tauri.conf.json`（拔螢幕／換 DPI 都不會開在看不到的地方）。拿不到螢幕清單時不判斷、交給系統。
+- 最大化時只記 `maximized: true` 並沿用上一次的還原尺寸，這樣「最大化 → 關 → 開」不會把尺寸寫成螢幕大小。
+- 拖曳／縮放事件節流 600ms 寫一次，關窗（`CloseRequested`／`Destroyed`）無條件 flush。
+- 前端偏好（模型、思考強度、右欄開關）不放這裡，走 webview 的 `localStorage` `pi-desktop:settings`。

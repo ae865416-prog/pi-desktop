@@ -1,7 +1,9 @@
 <script lang="ts">
   import Send from "@lucide/svelte/icons/send";
   import { Button } from "$lib/components/ui/button/index.js";
+  import * as Select from "$lib/components/ui/select/index.js";
   import { rpc, type Tier } from "$lib/rpc.svelte.js";
+  import { settings } from "$lib/settings.svelte.js";
 
   const tierOptions: { value: Tier; label: string; hint: string }[] = [
     { value: "readonly", label: "僅查看", hint: "只能讀檔，任何寫入工具都會被拒絕" },
@@ -11,6 +13,26 @@
 
   let draft = $state("");
   let pendingText = $state("");
+
+  const thinkingLabels: Record<string, string> = {
+    off: "不思考",
+    minimal: "最小",
+    low: "低",
+    medium: "中",
+    high: "高",
+    xhigh: "超高",
+    max: "最大",
+  };
+
+  /** 選單值用 `provider::id`，才不會撞名 */
+  const modelKey = $derived(rpc.modelProvider && rpc.modelId ? `${rpc.modelProvider}::${rpc.modelId}` : "");
+  const thinkingValue = $derived(rpc.thinkingLevel ?? settings.thinkingLevel);
+
+  function onModelChange(key: string): void {
+    const split = key.indexOf("::");
+    if (split <= 0) return;
+    void rpc.setModel(key.slice(0, split), key.slice(split + 2));
+  }
 
   async function send(): Promise<void> {
     const text = draft;
@@ -86,7 +108,7 @@
       placeholder={rpc.running ? "輸入訊息，Enter 送出，Shift+Enter 換行" : "先綁定工作區並開新會話"}
       disabled={!rpc.running}
     ></textarea>
-    <div class="flex items-center gap-2 pt-1 text-xs text-muted-foreground">
+    <div class="flex flex-wrap items-center gap-x-2 gap-y-1 pt-1 text-xs text-muted-foreground">
       <div class="flex items-center rounded-md border border-border p-0.5" role="group" aria-label="權限">
         {#each tierOptions as option (option.value)}
           <button
@@ -112,15 +134,60 @@
           rpc.contextUsage?.contextWindow,
         )}
       </span>
-      <Button
-        size="sm"
-        class="ml-auto"
-        disabled={!rpc.running || !draft.trim()}
-        onclick={() => void send()}
-      >
-        <Send class="size-3.5" />
-        送出
-      </Button>
+      <div class="ml-auto flex items-center gap-1.5">
+        {#if rpc.models.length}
+          <Select.Root
+            type="single"
+            value={modelKey}
+            onValueChange={(value) => {
+              if (typeof value === "string") onModelChange(value);
+            }}
+          >
+            <Select.Trigger
+              size="sm"
+              class="h-6 max-w-40 gap-0.5 px-1.5 text-[11px]"
+              title={rpc.model ?? "切換模型"}
+            >
+              <span class="truncate">{rpc.model ?? "模型"}</span>
+            </Select.Trigger>
+            <Select.Content>
+              {#each rpc.models as model (`${model.provider}::${model.id}`)}
+                <Select.Item value={`${model.provider}::${model.id}`} label={model.name}>
+                  {model.name}
+                </Select.Item>
+              {/each}
+            </Select.Content>
+          </Select.Root>
+        {/if}
+        {#if rpc.thinkingLevels.length > 1}
+          <Select.Root
+            type="single"
+            value={thinkingValue}
+            onValueChange={(value) => {
+              if (typeof value === "string") void rpc.setThinkingLevel(value);
+            }}
+          >
+            <Select.Trigger size="sm" class="h-6 gap-0.5 px-1.5 text-[11px]" title="思考強度">
+              {thinkingLabels[thinkingValue] ?? thinkingValue}
+            </Select.Trigger>
+            <Select.Content>
+              {#each rpc.thinkingLevels as level (level)}
+                <Select.Item value={level} label={thinkingLabels[level] ?? level}>
+                  {thinkingLabels[level] ?? level}
+                </Select.Item>
+              {/each}
+            </Select.Content>
+          </Select.Root>
+        {/if}
+        <Button
+          size="sm"
+          disabled={!rpc.running || !draft.trim()}
+          onclick={() => void send()}
+        >
+          <Send class="size-3.5" />
+          送出
+        </Button>
+      </div>
     </div>
   </div>
 </div>

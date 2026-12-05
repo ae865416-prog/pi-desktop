@@ -1,7 +1,7 @@
 # ADR-0006 右側面板：檔案／diff 檢視（網頁交給系統瀏覽器）
 
-- 狀態：已決定（2026-12-05）；尚未實作
-- 關聯：ADR-0005、ADR-0009
+- 狀態：已決定（2026-12-05）
+- 關聯：ADR-0004
 
 ## 版面
 
@@ -37,3 +37,8 @@
 
 - 右欄「查看 agent 編輯的文件」應直接吃 `edit` 的 `details.patch`，不必重新讀檔比對，避免 dirty state 誤判。
 - 大檔（> 2MB）先截斷並提示，不要整包丟進 webview。
+
+## 實作後修正（2026-12-05）
+
+- tab 狀態與「右欄收合」目前先落前端 `localStorage` 的 `pi-desktop:settings`（`src/lib/settings.svelte.ts`），**還沒搬進 `state.json`**；等 Rust 端真的生出 `state.json` 再統一，免得現在兩邊各寫一份。
+- 收合入口有兩顆：中間欄標題列的 `PanelRight` 鈕、右欄自己標題列的 `X` 鈕（`CenterPane.svelte`／`RightPane.svelte`），狀態只有 `settings.rightPaneOpen` 一個來源。
