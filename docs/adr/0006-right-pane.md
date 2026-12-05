@@ -1,0 +1,39 @@
+# ADR-0006 右側面板：檔案／diff 檢視（網頁交給系統瀏覽器）
+
+- 狀態：已決定（2026-12-05）；尚未實作
+- 關聯：ADR-0005、ADR-0009
+
+## 版面
+
+可開／可收的右欄，寬度用 rem 級距（`w-80` / `w-96` / 可拖曳到 `28rem` 上限），收起後 `w-0` 並隱藏。
+分頁（tab）型：`檔案`、`Diff`；tab 狀態放前端 store，重啟後從 `state.json` 還原。
+（網頁不佔用右欄分頁，見下方瀏覽器決策。）
+
+## 檔案檢視
+
+- Rust command `read_workspace_file(workspace, relPath)` → 回 `{text, truncated, size}`。
+- 前端用 CodeMirror 6 **唯讀**（`codemirror` 6.0.2 + 語言包），保留行號與語法高亮；不給編輯能力（改檔案是 agent 的工作，避免兩邊打架）。
+- diff 檢視用 `@codemirror/merge` 6.13.0 的 MergeView（左舊右新）；只有 unified patch 時退回純文字渲染。
+- `firstChangedLine` 用來把游標捲到第一個變更處。
+
+## 安全
+
+所有路徑必須在已綁定的工作區內：Rust 端 `canonicalize()` 後做前綴比對，不符就拒絕（防 `..\..\` 與 symlink 逃逸）。
+`opener` 的 URL 只准 `http`／`https` scheme（防 `file://`、`javascript:` 被模型或網頁誘導）。
+
+## 瀏覽器（決策：**只做 A，系統瀏覽器**）
+
+使用者定案（2026-12-05）：**省資源，右欄只負責打開看檔案就好**，網頁一律交給系統瀏覽器。
+
+| 方案 | 可行性 | 結論 |
+|---|---|---|
+| A. `plugin-opener` 開系統瀏覽器 | 穩、零風險 | **v1 唯一實作**；右欄頂端留網址列與最近開啟紀錄（記錄存 `state.json`） |
+| B. `<iframe>` 內嵌 | 多數網站被 `X-Frame-Options`／CSP frame-ancestors 擋 | 不採用 |
+| C. Tauri child webview | 技術上可行（已查證：`new Webview(window, label, {url,x,y,width,height})`，且 `setPosition`／`setSize`／`setFocus` 存在，需 `core:webview:allow-create-webview`、`allow-set-webview-position`、`allow-set-webview-size`、`allow-set-webview-focus`，全不在 default；Rust 側要 `tauri = { version="2", features=["unstable"] }`） | **v1 不實作，也不加 cargo feature**，避免編譯鏈依賴 unstable；留作 v2 紀錄 |
+
+若未來要做 C 的三個已知坑（先記著）：child webview 永遠壓在最上層會蓋住 Dialog／下拉選單（開浮層前要先縮成 0 或隱藏）；拖曳右欄連續 `setSize` 會抖（用 rAF 節流）；被導覽過去的網站絕不能拿到 Tauri API（不給 `withGlobalTauri`）。
+
+## 其他
+
+- 右欄「查看 agent 編輯的文件」應直接吃 `edit` 的 `details.patch`，不必重新讀檔比對，避免 dirty state 誤判。
+- 大檔（> 2MB）先截斷並提示，不要整包丟進 webview。

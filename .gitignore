@@ -1,0 +1,62 @@
+# ── 依賴與編譯產物 ───────────────────────────────
+node_modules/
+dist/
+dist-ssr/
+build/
+.svelte-kit/
+.out/
+*.tsbuildinfo
+npm-debug.log*
+yarn-error.log*
+
+# ── Tauri / Rust 編譯 ────────────────────────────
+src-tauri/target/
+*.rs.bk
+*.pdb
+*.profraw
+*.profdata
+# 打包出來的安裝檔（NSIS / MSI）不進版控
+src-tauri/target/release/bundle/
+
+# ── 機密與憑證（永遠不要進版控）──────────────────
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.pfx
+*.p12
+*.tok
+*.token
+*token*.txt
+secrets.json
+credentials.*
+auth.json
+*.local.json
+*.secret*
+# pi 自己的憑證檔（如果哪天被複製進專案）
+.pi-token*
+CLAUDE.local.md
+
+# ── pi 會話資料（私人對話，不進版控）─────────────
+*.jsonl
+*.jsonl.acp.json
+.pi/local/
+.pi/sessions/
+
+# ── 本機私人筆記（AGENTS.md 例外，見下）───────────
+AGENTS.override.md
+.local-notes/
+tmp/
+logs/
+*.log
+
+# ── 編輯器與作業系統 ─────────────────────────────
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+*~
