@@ -268,13 +268,13 @@
   white-space: break-spaces;
 }
 
-/* 整段程式碼：更深的底 + 邊框，可以橫向捲 */
+/* 整段程式碼：跟行內 chip 同一個底，只多了邊框與橫向捲 */
 .markdown pre {
   margin: 0.5em 0;
   padding: 0.6em 0.75em;
   border: 1px solid color-mix(in oklch, var(--foreground) 12%, transparent);
   border-radius: 0.5em;
-  background: color-mix(in oklch, var(--background) 60%, black);
+  background: color-mix(in oklch, var(--foreground) 9%, transparent);
   overflow-x: auto;
   font-size: 0.85em;
   line-height: 1.5;
