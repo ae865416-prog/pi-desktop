@@ -252,7 +252,8 @@
   });
 </script>
 
-<div class="shrink-0 p-3">
+<!-- 對話框不要吃滿整欄（滿版看起來很佔空間）：置中、目前試用 2/3 寬 -->
+<div class="mx-auto w-2/3 shrink-0 p-3">
   <div
     bind:this={composerRoot}
     class="rounded-2xl bg-muted/50 p-2.5 transition-colors focus-within:bg-muted/70"

@@ -5,7 +5,8 @@
 - **開程式就有工作區與模型**：`src-tauri/src/models.rs` 的 `probe_models`（短命 `pi --mode rpc --no-session -ne`）讓還沒 spawn 也能挑模型；`lib.rs` 的 `initial_workspace` 讀 `--workspace <路徑>`／`PI_DESKTOP_OPEN_DIR`，`App.svelte` 開場就 `rpc.start()`。
 - **左欄會話清單（ADR-0004）**：Rust `src-tauri/src/sessions.rs` 的 `list_sessions` 直接掃 `~/.pi/agent/sessions/--<cwd 換字>--/*.jsonl`（只讀前幾十列取標題，不整檔吞）；前端 `rpc.loadSessions()`／`rpc.openSession(path)`。`--session` 只帶狀態不會重播事件，所以接續後要打 `get_messages`（`rpc.svelte.ts` 的 `replayHistory`）才看得到歷史。
 - **`/reload`**：pi 的 `/reload` 是 TUI 專屬號令、RPC 沒這入口 → `rpc.reloadRuntime()` 改成重開 pi 子進程接同一個會話檔（歷史不丟、extension／skill 重掃）。
-- **COMPSER**：`Composer.svelte` 底排四顆 popover（`PopoverPanel.svelte`，一律往上長、點外面／Esc 收）＝模型、思考強度、權限三段、`/` 號令；送出鍵雙態（`rpc.streaming && !draft` → 圓形停止鍵 → `rpc.stopRun()` 送 `abort`）。號令選單混 `get_commands`（extension／prompt template／skill）＋自接的 `/compact`、`/new`、`/name`、`/reload`。
+- **COMPOSER**：`Composer.svelte` 底排四顆 popover（`PopoverPanel.svelte`，一律往上長、點外面／Esc 收）＝模型、思考強度、權限三段、`/` 號令；送出鍵雙態（`rpc.streaming && !draft` → 圓形停止鍵 → `rpc.stopRun()` 送 `abort`）。號令選單混 `get_commands`（extension／prompt template／skill）＋自接的 `/compact`、`/new`、`/name`、`/reload`。
+- **對話框寬度與長高**：外框 `mx-auto w-2/3`（現在寬度的 2/3，實測 859/1288，1/3 時底排會擠成三行所以退掉）；輸入框依內容長高，上限「`closest("main")` 高度的一半」扣底排，超過就自己出捲軸，清空縮回 40px（兩行），視窗 resize 會重算。量高度要抓 `closest("main")`，抓 `parentElement` 會拿到 `p-3` wrapper 永遠卡 72px。
 - **訊息渲染（ADR-0005）**：`src/lib/markdown.ts`（`marked` GFM + `breaks:true` → `DOMPurify.sanitize` → `{@html}`，同段文字有快取，串流不重算）；樣式在 `src/app.css` 的 `.markdown`——行內程式碼是深色小方塊（`foreground 9%` + 細邊框 + mono 0.9em），整段程式碼更深底可橫捲。
 - **右欄（ADR-0006）**：`文件`／`Diff`／`瀏覽器`／`更變` 四分頁；`更變` 是原左欄那張卡搬過來（`gitChanges.svelte.ts` + `git::git_changes`／`git_diff`，未追蹤新檔在 Rust 自組 patch、上限 3000 行），點一筆直接跳 Diff。拖曳界線 14–120rem。
 - **左欄底下那條**：pi 進程狀態壓成 10px 細條（綠點／pid／啟停小按鈕／bin／session 前八碼），不吃滾動區空間。
@@ -20,10 +21,12 @@
 
 ## 下一步
 
-1. 會話資源回收桶刪除與改名（ADR-0004 尾巴）。
+1. 會話資源回收桶刪除與改名（ADR-0004 尾巴）：目前只能接續，不能刪不能改標題。
 2. `x/trust-flow`（ADR-0009：每資料夾問一次，答案存自己的 `state.json`，絕不寫 `~/.pi/agent/trust.json`）。
 3. 右欄 `http://localhost` dev server 直連預覽（要先解決 Tauri IPC 注入與 CSP）。
-4. 使用者訊息泡泡的寬度：目前 `max-w-[85%]`，長指令還是偏窄。
+4. 窄欄的底排：右欄拉開、中間剩不到 700px 時「上下文字／0 輪·0 步／模型名」會擠成兩行 → 窄版只留 icon（hover 出字）。
+5. 使用者訊息泡泡現在 `max-w-[85%]` 偏寬，長指令會頂到右邊界。
+6. 整段程式碼還沒上 shiki 高亮（ADR-0005 有規則：展開才算＋快取）。
 
 ## 踩坑
 
