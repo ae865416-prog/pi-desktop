@@ -86,3 +86,13 @@
 
 - 多一層鎖與信任詢問＝多兩個使用者可見的摩擦點，但換掉「誤刪」與「靜默載入失敗」兩個致命坑。
 - 分支變多、merge 成本上升；以「高風險分支不合併前不被引用」換取 main 永遠可跑。
+
+## 實作補記：`x/trust-flow` 落地
+
+- Rust `src-tauri/src/trust.rs`：`workspace_trust`／`set_workspace_trust` 讀寫
+  `<app_config_dir>/state.json` 的 `trust` map，**完全不碰** `~/.pi/agent/trust.json`（驗收看它 mtime 不變）。
+- `rpc_start` spawn 前讀答案，決定帶 `-a`（信任）或 `-na`（不信任）；`null` ＝ 沒問過，先照 `-na`。
+- 前端 `LeftPane.svelte` 開場若 `trust === null` 就彈一次，三顆按鈕：信任／不信任／稍後再問。
+  答完若「正在跑的就是這個資料夾」會 `start()` 重開，`-a`／`-na` 才真的生效。
+- 踩過的雷：彈窗條件不能只看 `trust === null`，讀檔還沒回來時也是 `null` → 每次重載都彈。
+  現在多一個 `rpc.trustCheckedFor`（讀過哪個資料夾）當守門。

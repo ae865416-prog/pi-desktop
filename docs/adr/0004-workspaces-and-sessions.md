@@ -54,3 +54,16 @@ Rust 掃該 cwd 對應目錄，**只認 `*.jsonl`**（排除 `.acp.json`）：
 - 多工作區同時活著＝多個 pi 進程（各一個 bun 執行檔常駐）。建議「只有 active 工作區保活，其他 lazy 重建」，UI 上可接受 1–2 秒切換延遲。
 - pi 端沒有檔案鎖 → **工作區上鎖**（已定案）：`%APPDATA%\pi-desktop\locks\<sha256(workspace)>.lock` 內存 pid，stale lock 靠 pid 存活檢查自動接手，細節見 ADR-0009。
 - 與 TUI 並開同一 session 仍無法偵測（TUI 不拿 GUI 的鎖）；載入時比對 mtime 提示「此會話可能被其他程式開啟」。
+
+## 實作補記：刪除與改名
+
+- 兩者都在 `src-tauri/src/sessions.rs`，路徑一律先過 `session_file_for`（只認清單掃出來的資料夾內的 `.jsonl`）。
+- `delete_session`：照 `~/.pi/agent/extensions/session-picker.ts` 的刪除指令，把一整套拖油瓶都丟 `trash`——
+  `<會話>.jsonl.acp.json` 側車 → `<會話>/` 子代理紀錄目錄（`<runId>/run-0/session.jsonl`）→ `<會話>.jsonl` 本體。
+  本體排最後：前面有一項沒刪成功，會話還會留在清單上，使用者可以再點一次。
+  回傳實際丟進回收桶的項目數，任何一項失敗都會把路徑拼成錯誤訊息回前端。
+  前端二次確認 Dialog 顯示檔名／大小／時間。
+- `rename_session`：往檔尾接一筆 `{"type":"session_info","name":…}`（pi 的 `/name` 就是這樣寫的），父節點取
+  最後一筆 entry 的 id，不破壞訊息樹。
+- 踩過的雷：`read_head` 只讀前 400 行、又優先採用先遇到的標題 → 改名寫在檔尾根本讀不到（改了等於沒改）。
+  現在多一支 `read_tail_name`（最後 32 KB 掃 `session_info`，後蓋前），`list_sessions` 用它蓋過頭段標題。

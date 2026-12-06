@@ -1,0 +1,26 @@
+# 踩坑清單
+
+`HANDOFF.md` 只留索引，細節都在這。開工前掃一眼，省一次「工具卡住」。
+
+## 進程與工具鏈
+
+- **pi 自己就是 node**：`taskkill /F /IM node.exe` 會把 pi 一起殺 → 工具卡住、會話檔留孤兒 tool call。清場只准按 PID（`taskkill /F /PID <pid>`）。
+- **改完 Rust 要重編，exe 還開著就編不過**：`cargo build` 吐 `存取被拒。 (os error 5)` ＝ `pi-desktop.exe` 還在跑。先 `tasklist | grep pi-desktop` 找 PID 收掉，**不要**用 `taskkill /IM node.exe`（會殺到自己）。
+
+## pi／RPC
+
+- **`set_model` 回應晚於 `get_state`**：命令別一次全灌進 RPC，要等 `set_model` 回完再問下一件事（ADR-0002 修訂段）。
+- **pi 內建斜線號令（`/model`、`/settings`…）在 RPC 不存在**，只有 `get_commands` 那批走 `prompt`；別在 UI 列不存在的指令（`/reload` 是自己接的）。
+- **重啟時舊世代的 `rpc://exit` 會晚一步到**：`rpc_start` 先 kill 舊子進程，那顆的 exit 事件可能在新進程起來之後才送到前端 → 照單全收就會把剛接上的新進程標成「已結束」（畫面「未連線」但其實有東西在跑）。現在 `ExitPayload` 帶 `pid`、前端再問一次 `rpc_pid` 對照才認，見 `src/lib/rpc.svelte.ts` 的 `#onExit`。
+
+## 前端／dev
+
+- **dev 版 exe 內建 `devUrl` `http://localhost:1420`**（`src-tauri/tauri.conf.json:8`）：直接跑 `src-tauri/target/debug/pi-desktop.exe` 前要先 `npm run dev`，否則前端沒載入、不會 spawn pi。
+- **dev server 會把「空的 Composer」留在快取**：編輯 `Composer.svelte` 當下 vite 可能在寫入中途讀到空檔，把編譯結果（空元件）存進無 query 的那個 key，之後視窗就沒有輸入框。判定 `curl -s "http://localhost:1420/src/lib/components/app/Composer.svelte" | wc -c`（938 = 壞、十萬多 = 好；加 `?t=1` 一定正常，所以要看無參數那個）→ `touch` 該檔等 4 秒再 reload 就會好。改完 `.svelte` 後建議先確認一次再跟人家說「開好了」。
+- **`window.__piDesktop.rpc` 可能是 HMR 之前的舊實例**：熱更新換掉模組後，`main.ts` 那份 `__piDesktop` 還指著舊 store，量到的 `running`／`pid` 會跟 Rust 對不上；`await import("/src/lib/rpc.svelte.ts")` 又會再造第三份。要量狀態先 `location.reload()` 再量，別用 import 比對身分。
+
+## 想看 UI 的狀態
+
+- dev 時 `window.__piDesktop = { rightPane, rpc, settings }`（`src/main.ts`），配 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222` 開 exe，再用 `tmp/cdp.mjs`（`tmp/` 已 ignore）：
+  - `node tmp/cdp.mjs '<js 表達式>' out.png` — 在頁面裡執行並可順便截圖
+  - 驗收腳本：`scripts/check-models.mjs [level]`、`scripts/check-gate.mjs readonly|confirm|full "<prompt>"`

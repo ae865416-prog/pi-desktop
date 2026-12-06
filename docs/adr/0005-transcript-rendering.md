@@ -78,3 +78,19 @@ export interface EditToolDetails {
 - 行內程式碼給深色小方塊（`.markdown :not(pre) > code`，`foreground 9%` 底 + 細邊框），
   這是「指令／路徑要一眼看出來」的主要手段，比照 DSH。
 - `shiki` 高亮仍未做，整段程式碼目前只是深底等寬字；要做的時候照原規則（展開才計算＋快取）。
+
+## 修訂（2026-xx）：整段程式碼上 shiki 高亮
+
+原本排「之後再說」的高亮做掉了，形狀照原規則：
+
+- 語言與主題都 `import()` 按需載（`LANG_LOADERS` 白名單 19 種，不認得的語言維持原文，不去猜），
+  引擎用 `createJavaScriptRegexEngine`（不載 wasm）。`npm run build` 可以驗證：語言被切成獨立 chunk。
+- **亮暗兩套主題同時吐**（`themes:{light,dark}` + `defaultColor:false`），顏色交給 `app.css` 的
+  `.markdown pre.shiki span{color:var(--shiki-light)}` / `.dark … {color:var(--shiki-dark)}` 切——
+  `index.html` 是 `<html class="dark">`，只寫死亮色主題會在近黑底上打出一坨看不見的深色字。
+- `structure:'inline'` 只吐 `<span class="line">`，直接塞回既有的 `<code>`，不另外做一層 `<pre>` 樣式。
+- **超過 18 行先收起來**（`max-height:18rem` + 「展開（共 N 行）」），展開那一刻才算；
+  沒超過的用 `IntersectionObserver` 等到進畫面才算，往上滑掉的歷史區塊不燒 CPU。
+- `(語言, 程式碼)` 當 key 快取整段 HTML（上限 200 筆），串流重繪不會重算；
+  高亮 async 回來後會比對 `code.textContent` 長度，訊息又長了一段就放棄這次結果。
+- Svelte action `use:codeEnhance={item.streaming}`：串流中不動 DOM（每幀重掛會閃），停下來才排一次掃描。
