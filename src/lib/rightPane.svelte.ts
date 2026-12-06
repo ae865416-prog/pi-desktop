@@ -6,6 +6,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { parseUnifiedPatch, type DiffSides } from "$lib/diff.js";
+import type { OpFilter } from "$lib/operations.svelte.js";
 import { rpc, type ChatItem } from "$lib/rpc.svelte.js";
 import { settings, type RightPaneTab } from "$lib/settings.svelte.js";
 import { revealRightPane } from "$lib/viewport.svelte.js";
@@ -77,7 +78,7 @@ export type PaneTab = {
 
   /** 本輪文件：選到的操作 id 與篩選 */
   opId: string | null;
-  opFilter: "all" | "write" | "edit" | "read";
+  opFilter: OpFilter;
   /** Git：選到的 commit（詳情面板） */
   commit: string | null;
 };
@@ -679,7 +680,10 @@ class RightPaneStore {
     if (!workspace) return;
     try {
       const patch = await invoke<string>("git_diff", { workspace, path: tab.path });
-      if (!patch.trim()) return;
+      if (!patch.trim()) {
+        tab.error = "這個檔案目前跟 HEAD 沒有差異（或這筆變更已經不在了）";
+        return;
+      }
       tab.diff = { path: tab.path, patch, sides: parseUnifiedPatch(patch), origin: "worktree" };
       void this.#loadFileInto(tab, tab.path);
     } catch {

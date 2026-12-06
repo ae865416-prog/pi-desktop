@@ -41,6 +41,13 @@ agent 開著的 dev server 預覽，只要去看一眼 diff 就被換掉。
 7. **瀏覽器分頁沿用原本 `preview_page`（srcdoc）／`probe_local_url`**：
    `#browserTab()` 挑「目前就是瀏覽器就沿用」的分頁，上一頁／下一頁才不會每次長一個新分頁。
    失敗（打錯路徑／非本機網址）**只更新提示，不抹掉已經看到的內容**。
+8. **「本輪文件」多一欄「編輯文件」**（`operations.documents`，`OpFilter` 加 `"doc"`）：
+   把逐筆操作壓成**一檔一列**的交付清單（寫入／編輯才算，讀取不算），同一檔多次操作合成 `+N −M`／`N 次`，
+   標題列顯示 `交付 N 個檔案 · +A −R`；有整份寫入過的標「新檔」（sky），否則「修改」（amber）。
+   點列**不帶最後一次的 patch**（那只看到最後一段 hunk），改走 `showPatch(path)` 讓 git 給「整個檔對 HEAD」的 diff；
+   新檔 `git_diff` 會自己組一份全新增的 patch，沒差異就回一句「跟 HEAD 沒有差異」不長空分頁。
+9. **diff 分頁可以跳去看檔案本體**：標題列加一顆 `FileText`（`title="開啟這個檔案"`）→ `openFile(tab.path)`，
+   會在分頁列尾端長（或切到）那個檔的檔案分頁。
 
 ## 結果
 

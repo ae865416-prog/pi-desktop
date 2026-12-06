@@ -9,7 +9,8 @@ import { patchStat } from "$lib/diff.js";
 import { rpc } from "$lib/rpc.svelte.js";
 
 export type OpKind = "read" | "write" | "edit";
-export type OpFilter = "all" | OpKind;
+/** chips：三种逐筆篩選 ＋ 一種「這一輪交付的檔案」彙總 */
+export type OpFilter = "all" | OpKind | "doc";
 
 export type Operation = {
   /** `item.id` ＋ 多路徑時的序號（同一次工具呼叫讀三個檔＝三筆） */
@@ -32,6 +33,20 @@ export type Operation = {
   at: number | null;
   /** 這次操作的結果狀態 */
   state: "running" | "done" | "error";
+};
+
+/** 一輪下來「交付」的檔案（同一檔的多次 write／edit 壓成一筆） */
+export type DocEntry = {
+  path: string;
+  /** 這一輪有整份寫入過（視為新交付的檔） */
+  created: boolean;
+  added: number;
+  removed: number;
+  /** 這個檔被寫／改幾次（讀不算） */
+  edits: number;
+  /** 最近一次的 patch（點列直接開 diff 分頁） */
+  patch?: string;
+  at: number | null;
 };
 
 /** 讀檔類工具 */
@@ -92,13 +107,15 @@ class OperationsStore {
             : kind === "write"
               ? byteSize(content)
               : byteSize(patch ?? content);
+        // 整份寫入沒有 patch，行數就是它「新增」了多少行
+        const writtenLines = content ? content.split("\n").length : 0;
         out.push({
           id: `${item.id}:${index}`,
           kind,
           toolName,
           path,
           size,
-          added: stat?.added ?? 0,
+          added: stat?.added ?? (kind === "write" ? writtenLines : 0),
           removed: stat?.removed ?? 0,
           patch,
           content: kind === "write" && content ? clampText(content) : undefined,
@@ -111,9 +128,9 @@ class OperationsStore {
     return out.reverse();
   }
 
-  /** 篩選 chips 的數字（照參考圖：全部／寫入／編輯／讀取） */
-  get counts(): Record<OpFilter, number> {
-    const counts: Record<OpFilter, number> = { all: 0, write: 0, edit: 0, read: 0 };
+  /** 篩選 chips 的數字（全部／寫入／編輯／讀取是筆數，「編輯文件」是檔案數） */
+  get counts(): Record<OpKind | "all", number> {
+    const counts: Record<OpKind | "all", number> = { all: 0, write: 0, edit: 0, read: 0 };
     for (const op of this.all) {
       counts.all += 1;
       counts[op.kind] += 1;
@@ -126,10 +143,60 @@ class OperationsStore {
     return new Set(this.all.map((op) => op.path)).size;
   }
 
-  /** 依照 chips 篩選 */
+  /**
+   * 「編輯文件」那一欄：這一輪**交付**的檔案（寫入／編輯過的，讀取不算），
+   * 同一檔多次操作壓成一筆。
+   * 數字規則：有整份寫入過的檔 = 寫入行數（新交付），否則 = 該檔所有 edit 的 ± 總和。
+   */
+  get documents(): DocEntry[] {
+    const all = this.all;
+    const map = new Map<string, DocEntry>();
+    for (const op of all) {
+      if (op.kind === "read") continue;
+      const existing = map.get(op.path);
+      if (!existing) {
+        map.set(op.path, {
+          path: op.path,
+          created: op.kind === "write",
+          added: op.kind === "write" ? op.added : 0,
+          removed: 0,
+          edits: 1,
+          patch: op.patch,
+          at: op.at,
+        });
+        continue;
+      }
+      existing.edits += 1;
+      if (!existing.patch && op.patch) existing.patch = op.patch;
+      if (op.kind === "write") {
+        // 整份寫入代表這個檔的內容就是它，前面的編輯數字就不用再疊
+        existing.created = true;
+        existing.added = Math.max(existing.added, op.added);
+        existing.removed = 0;
+      } else if (!existing.created) {
+        existing.added += op.added;
+        existing.removed += op.removed;
+      }
+    }
+    return [...map.values()];
+  }
+
+  /** 交付檔案的總計（chips 與標題列顯示用） */
+  get docTotals(): { files: number; added: number; removed: number } {
+    let added = 0;
+    let removed = 0;
+    const docs = this.documents;
+    for (const doc of docs) {
+      added += doc.added;
+      removed += doc.removed;
+    }
+    return { files: docs.length, added, removed };
+  }
+
+  /** 依照 chips 篩選（"doc" 走 documents 彙總） */
   filter(kind: OpFilter): Operation[] {
     const all = this.all;
-    return kind === "all" ? all : all.filter((op) => op.kind === kind);
+    return kind === "all" || kind === "doc" ? all : all.filter((op) => op.kind === kind);
   }
 
   byId(id: string): Operation | null {

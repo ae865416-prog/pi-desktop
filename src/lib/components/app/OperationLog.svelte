@@ -2,7 +2,7 @@
   import ExternalLink from "@lucide/svelte/icons/external-link";
   import { parseUnifiedPatch } from "$lib/diff.js";
   import UnifiedDiff from "$lib/components/app/UnifiedDiff.svelte";
-  import { operations, OP_TONE, type OpFilter } from "$lib/operations.svelte.js";
+  import { operations, OP_TONE, type DocEntry, type OpFilter } from "$lib/operations.svelte.js";
   import { rightPane } from "$lib/rightPane.svelte.js";
   import { formatBytes, formatRelative } from "$lib/utils.js";
 
@@ -18,6 +18,8 @@
   const filter = $derived<OpFilter>((tab?.opFilter ?? "all") as OpFilter);
   const rows = $derived(operations.filter(filter));
   const counts = $derived(operations.counts);
+  const docs = $derived(operations.documents);
+  const docTotals = $derived(operations.docTotals);
 
   /** 相對時間要自己走：清單不動的時候「3 分鐘前」也得跟著變 */
   let now = $state(Date.now());
@@ -40,7 +42,22 @@
     { key: "write", label: "寫入" },
     { key: "edit", label: "編輯" },
     { key: "read", label: "讀取" },
+    { key: "doc", label: "編輯文件" },
   ];
+
+  /** chips 上的數字：「編輯文件」算檔案數，其餘算操作筆數 */
+  function chipCount(key: OpFilter): number {
+    return key === "doc" ? docTotals.files : counts[key];
+  }
+
+  /**
+   * 交付清單點一下：直接開那個檔的 diff 分頁。
+   * 這裡不帶「最後一次的 patch」——那個只看到最後一段 hunk，
+   * 要看整份檔案目前的差異就讓 store 去跟 git 要（新檔會整份都是新增行）。
+   */
+  function openDoc(doc: DocEntry): void {
+    rightPane.showPatch(doc.path);
+  }
 
   /** 一列的 patch 轉成單欄 diff rows（只有展開那一列才算，不要每次 render 全算） */
   function detailRows(patch: string | undefined) {
@@ -62,15 +79,55 @@
         onclick={() => setFilter(chip.key)}
       >
         {chip.label}
-        <span class="ml-0.5 tabular-nums opacity-60">{counts[chip.key]}</span>
+        <span class="ml-0.5 tabular-nums opacity-60">{chipCount(chip.key)}</span>
       </button>
     {/each}
-    <span class="ml-auto shrink-0 pr-1 text-[10px] text-muted-foreground">
-      {operations.fileCount} 個檔案 · {counts.all} 次操作
-    </span>
+    {#if filter === "doc"}
+      <span class="ml-auto shrink-0 pr-1 text-[10px] text-muted-foreground">
+        交付 {docTotals.files} 個檔案 · <span class="text-diff-add">+{docTotals.added}</span>
+        <span class="text-diff-del">−{docTotals.removed}</span>
+      </span>
+    {:else}
+      <span class="ml-auto shrink-0 pr-1 text-[10px] text-muted-foreground">
+        {operations.fileCount} 個檔案 · {counts.all} 次操作
+      </span>
+    {/if}
   </div>
 
-  {#if rows.length === 0}
+  {#if filter === "doc"}
+    {#if docs.length === 0}
+      <div class="flex flex-1 items-center justify-center p-6 text-center text-xs leading-relaxed text-muted-foreground">
+        這一輪還沒寫入或改過任何檔案。
+      </div>
+    {:else}
+      <div class="min-h-0 flex-1 overflow-y-auto py-1">
+        {#each docs as doc (doc.path)}
+          <div class="px-1.5">
+            <button
+              type="button"
+              class="group flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left text-[11px] transition-colors hover:bg-muted/60"
+              title="開啟 {doc.path} 的 diff"
+              onclick={() => openDoc(doc)}
+            >
+              <span class="size-1.5 shrink-0 rounded-full {doc.created ? 'bg-sky-500' : 'bg-amber-500'}"></span>
+              <span class="w-7 shrink-0 text-[10px] {doc.created ? 'text-sky-500' : 'text-amber-500'}">
+                {doc.created ? "新檔" : "修改"}
+              </span>
+              <span class="min-w-0 flex-1 truncate font-mono text-muted-foreground group-hover:text-foreground">
+                {doc.path}
+              </span>
+              <span class="shrink-0 tabular-nums text-diff-add">+{doc.added}</span>
+              <span class="shrink-0 tabular-nums text-diff-del">−{doc.removed}</span>
+              <span class="w-8 shrink-0 text-right tabular-nums text-[10px] text-muted-foreground">{doc.edits} 次</span>
+              <span class="w-14 shrink-0 text-right text-[10px] text-muted-foreground">
+                {formatRelative(doc.at, now)}
+              </span>
+            </button>
+          </div>
+        {/each}
+      </div>
+    {/if}
+  {:else if rows.length === 0}
     <div class="flex flex-1 items-center justify-center p-6 text-center text-xs leading-relaxed text-muted-foreground">
       這一輪還沒動過檔案。agent 開始讀檔或改檔，就會逐筆列在這裡。
     </div>

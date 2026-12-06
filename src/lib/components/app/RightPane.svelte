@@ -326,6 +326,20 @@
       <SquarePlus class="size-3.5" />
     </button>
 
+    {#if kind === "diff" && rightPane.active?.path}
+      <!-- diff 分頁裡直接跳去看檔案本身（以前只能看到排排的 patch） -->
+      <button
+        type="button"
+        class="shrink-0 rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+        title="開啟這個檔案"
+        onclick={() => {
+          const path = rightPane.active?.path;
+          if (path) void rightPane.openFile(path);
+        }}
+      >
+        <FileText class="size-3.5" />
+      </button>
+    {/if}
     {#if kind === "file"}
       <button
         type="button"
