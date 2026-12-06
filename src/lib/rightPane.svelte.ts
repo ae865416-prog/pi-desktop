@@ -48,6 +48,12 @@ class RightPaneStore {
 
   /** 瀏覽器分頁：只活在這一次，重開程式一定是空的（ADR-0006 修正：不記任何網址） */
   preview = $state<PreviewPage | null>(null);
+  /**
+   * 在本欄用 iframe 直接開的本機 dev server 網址（`http://localhost:1420`）。
+   * 跟 `preview` 二選一：這個有值就用 iframe `src`，檔案預覽才用 `srcdoc`。
+   * 外面的網站一律丟系統瀏覽器（ADR-0006）。
+   */
+  remoteUrl = $state<string | null>(null);
   previewError = $state<string | null>(null);
   previewLoading = $state(false);
   /** iframe 重掛用（換 key 就重新載入） */
@@ -167,6 +173,7 @@ class RightPaneStore {
     this.tab = "browser";
     this.previewLoading = true;
     this.previewError = null;
+    this.remoteUrl = null;
     try {
       const page = await invoke<PreviewPage>("preview_page", {
         workspace,
@@ -185,19 +192,54 @@ class RightPaneStore {
     }
   }
 
-  /** 網址列 enter：http(s) 交給系統瀏覽器，其餘當工作區路徑預覽 */
+  /**
+   * 在本欄 iframe 直接開本機 dev server（ADR-0006 後續）。
+   *
+   * 先叫 Rust 探一條 TCP：dev server 沒起來就別讓 iframe 掛在那邊空等，
+   * 直接給「1420 連不上」的訊息。iframe 收得到 `__TAURI_INTERNALS__` 嗎？
+   * 不會——Tauri 的 init script 全部 `for_main_frame_only: true`，子框架沒 IPC。
+   */
+  async openRemote(url: string, options: { record?: boolean } = {}): Promise<void> {
+    settings.toggleRightPane(true);
+    this.tab = "browser";
+    this.previewLoading = true;
+    this.previewError = null;
+    try {
+      const report = await invoke<{ reachable: boolean; message: string }>("probe_local_url", {
+        url,
+      });
+      if (!report.reachable) {
+        this.remoteUrl = null;
+        this.preview = null;
+        this.previewError = report.message;
+        return;
+      }
+      this.preview = null;
+      this.remoteUrl = url;
+      this.previewNonce += 1;
+      this.addressBar = url;
+      this.addressNote = null;
+      if (options.record !== false) this.#pushHistory(url);
+    } catch (e) {
+      this.remoteUrl = null;
+      this.previewError = e instanceof Error ? e.message : String(e);
+    } finally {
+      this.previewLoading = false;
+    }
+  }
+
+  /** 網址列 enter：本機網址在右欄開，外面網站交給系統瀏覽器，其餘當工作區路徑預覽 */
   async openAddress(): Promise<void> {
     const raw = this.addressBar.trim();
     if (!raw) return;
     this.addressNote = null;
     if (/^https?:\/\//i.test(raw)) {
-      try {
-        await openUrl(raw);
-        this.addressNote = "已在系統瀏覽器開啟";
-        this.addressBar = "";
-      } catch (e) {
-        this.addressNote = `開不起來：${e instanceof Error ? e.message : String(e)}`;
+      // 外面的網站本欄不接（WebView 不當瀏覽器用），只認本機
+      if (!/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])[:/]/i.test(raw)) {
+        await this.openInSystemBrowserFor(raw);
+        return;
       }
+      await this.openRemote(raw);
       return;
     }
     if (/^[a-z][a-z0-9+.-]*:/i.test(raw)) {
@@ -207,12 +249,30 @@ class RightPaneStore {
     await this.openPreview(raw);
   }
 
+  /** 外面網站一律丟系統瀏覽器（右欄只認本機） */
+  async openInSystemBrowserFor(url: string): Promise<void> {
+    try {
+      await openUrl(url);
+      this.addressNote = "已在系統瀏覽器開啟（外面網站不在這裡開）";
+      this.addressBar = "";
+    } catch (e) {
+      this.addressNote = `開不起來：${e instanceof Error ? e.message : String(e)}`;
+    }
+  }
+
+  /** 目前這個本機網址丟系統瀏覽器（想用真的瀏覽器 devtools 時用） */
+  async openInSystemBrowser(): Promise<void> {
+    if (!this.remoteUrl) return;
+    await this.openInSystemBrowserFor(this.remoteUrl);
+  }
+
   /**
    * 關掉瀏覽器分頁的內容（清掉 iframe 讓 WebView 把資源還回來），分頁本身留著。
    * 這是使用者要求「可以關閉清空狀態」的那顆按鈕。
    */
   closePreview(): void {
     this.preview = null;
+    this.remoteUrl = null;
     this.previewError = null;
     this.previewLoading = false;
     this.addressBar = "";
@@ -223,20 +283,26 @@ class RightPaneStore {
   }
 
   reloadPreview(): void {
-    if (!this.preview) return;
+    if (!this.preview && !this.remoteUrl) return;
     this.previewNonce += 1;
   }
 
   back(): void {
     if (!this.canGoBack) return;
     this.#cursor -= 1;
-    void this.openPreview(this.#history[this.#cursor], { record: false });
+    void this.#openEntry(this.#history[this.#cursor]);
   }
 
   forward(): void {
     if (!this.canGoForward) return;
     this.#cursor += 1;
-    void this.openPreview(this.#history[this.#cursor], { record: false });
+    void this.#openEntry(this.#history[this.#cursor]);
+  }
+
+  /** 歷史紀錄兩種都有：本機網址（iframe src）與工作區檔案（srcdoc） */
+  #openEntry(entry: string): void {
+    if (/^https?:\/\//i.test(entry)) void this.openRemote(entry, { record: false });
+    else void this.openPreview(entry, { record: false });
   }
 
   #pushHistory(path: string): void {

@@ -212,6 +212,10 @@ class RpcStore {
   sessionsError = $state<string | null>(null);
   /** 現在接續的是哪一個會話檔（`pi --session`） */
   sessionPath = $state<string | null>(null);
+  /** 這個工作區的專案信任（ADR-0009：null = 還沒問過） */
+  trust = $state<"trusted" | "untrusted" | null>(null);
+  /** 信任已經問過誰家（避免「還在讀檔」就被當成「沒問過」而彈窗） */
+  trustCheckedFor = $state<string | null>(null);
   /** pi 自己回報的會話檔路徑（`get_state.sessionFile`）：`/reload` 要靠它接續 */
   sessionFile = $state<string | null>(null);
   /** 第幾輪（使用者送出第幾次） */
@@ -293,6 +297,7 @@ class RpcStore {
       await this.request("get_available_thinking_levels");
       await this.request("get_commands");
       void this.request("get_session_stats").catch(() => {});
+      void this.loadTrust().catch(() => {});
     } catch (e) {
       this.error = e instanceof Error ? e.message : String(e);
       this.running = false;
@@ -319,11 +324,91 @@ class RpcStore {
     }
   }
 
+  /**
+   * 讀這個資料夾的專案信任（ADR-0009 決策三）。
+   *
+   * 答案存 GUI 自己的 `state.json`，`~/.pi/agent/trust.json` 一個 byte 都不碰；
+   * 真正影響 pi 的是 spawn 時帶的 `-a`／`-na`（Rust `rpc_start` 自己讀）。
+   */
+  async loadTrust(workspace?: string): Promise<void> {
+    const cwd = workspace ?? this.cwd ?? settings.workspace;
+    if (!cwd) {
+      this.trust = null;
+      this.trustCheckedFor = null;
+      return;
+    }
+    const answer = await invoke<"trusted" | "untrusted" | null>("workspace_trust", {
+      workspace: cwd,
+    });
+    this.trust = answer;
+    this.trustCheckedFor = cwd;
+  }
+
+  /**
+   * 記下信任答案；`null` 就是忘記（下次開資料夾會再問一次）。
+   *
+   * `-a`／`-na` 是命令列參數，所以已經在跑的 pi 要重開才會生效。
+   */
+  async setTrust(trusted: boolean | null, workspace?: string): Promise<void> {
+    const cwd = workspace ?? this.cwd ?? settings.workspace;
+    if (!cwd) return;
+    const answer = await invoke<"trusted" | "untrusted" | null>("set_workspace_trust", {
+      workspace: cwd,
+      trust: trusted,
+    });
+    this.trust = answer;
+    this.trustCheckedFor = cwd;
+    // 只有「正在跑的就是這個資料夾」才重開；不然等下一次 start（那時 Rust 自己會讀答案）
+    if (this.running && this.cwd === cwd) {
+      const keep = this.sessionFile ?? this.sessionPath ?? undefined;
+      await this.start(cwd, this.tier, keep);
+    }
+  }
+
   /** 接續某個會話檔：重跑 pi 並帶 `--session <path>`（pi 自己把歷史讀回來） */
   async openSession(path: string): Promise<void> {
     const cwd = this.cwd ?? settings.workspace;
     if (!cwd) return;
     await this.start(cwd, this.tier, path);
+    await this.loadSessions();
+  }
+
+  /**
+   * 改會話標題。
+   *
+   * 正在跑的那個會話走 RPC `set_session_name`（pi 自己接 entry，不會跟我搶 append）；
+   * 其他會話叫 Rust 往檔尾補一筆 `session_info`。
+   */
+  async renameSession(session: PiSession, name: string): Promise<void> {
+    const title = name.trim();
+    if (!title) return;
+    const cwd = this.cwd ?? settings.workspace;
+    const active = this.sessionFile === session.path || this.sessionPath === session.path;
+    if (active && this.running) {
+      await this.nameSession(title);
+    } else {
+      if (!cwd) return;
+      await invoke("rename_session", { workspace: cwd, path: session.path, name: title });
+    }
+    await this.loadSessions();
+  }
+
+  /**
+   * 刪會話：pi 檔案丟資源回收桶（`.jsonl` + 側車）。
+   *
+   * 刪的是 active 會話時先開一個新的（`start` 會收掉舊進程），不然 pi 手上還握著已刪的路徑。
+   */
+  async deleteSession(session: PiSession): Promise<void> {
+    const cwd = this.cwd ?? settings.workspace;
+    if (!cwd) return;
+    const active = this.sessionFile === session.path || this.sessionPath === session.path;
+    if (active && this.running) {
+      await this.start(cwd, this.tier);
+    } else if (active) {
+      this.sessionPath = null;
+      this.sessionFile = null;
+    }
+    await invoke("delete_session", { workspace: cwd, path: session.path });
     await this.loadSessions();
   }
 
@@ -540,6 +625,25 @@ class RpcStore {
     }
   }
 
+  /**
+   * 收到 `rpc://exit`。
+   *
+   * 重新啟動時 Rust 會先 kill 舊子進程，那顆的 exit 事件會晚一步才到——
+   * 傻傻照單全收就會把剛接上的新進程標成「已結束」（畫面上「未連線」但其實有東西在跑）。
+   * 所以先問 Rust「現在活著的還是同一顆嗎」。
+   */
+  async #onExit(payload: { code: number | null; pid?: number } | null): Promise<void> {
+    const deadPid = payload?.pid ?? null;
+    const live = await invoke<number | null>("rpc_pid").catch(() => null);
+    if (live !== null && live !== deadPid) return;
+    this.running = false;
+    this.streaming = false;
+    this.pid = null;
+    this.runStartedAt = null;
+    this.#stopUsageTicker();
+    this.statusText = `pi 已結束（exit ${payload?.code ?? "?"}）`;
+  }
+
   async #listen(): Promise<void> {
     this.#unlisten.push(
       await listen<RpcRecord>("rpc://record", (event) => this.#onRecord(event.payload)),
@@ -550,13 +654,8 @@ class RpcStore {
       }),
     );
     this.#unlisten.push(
-      await listen<{ code: number | null }>("rpc://exit", (event) => {
-        this.running = false;
-        this.streaming = false;
-        this.pid = null;
-        this.runStartedAt = null;
-        this.#stopUsageTicker();
-        this.statusText = `pi 已結束（exit ${event.payload?.code ?? "?"}）`;
+      await listen<{ code: number | null; pid?: number }>("rpc://exit", (event) => {
+        void this.#onExit(event.payload);
       }),
     );
   }
@@ -579,6 +678,8 @@ class RpcStore {
     this.contextUsage = null;
     this.stats = null;
     this.tokensPerSecond = null;
+    this.trust = null;
+    this.trustCheckedFor = null;
     this.#outputAtRunStart = 0;
     this.sessionId = null;
     this.model = null;

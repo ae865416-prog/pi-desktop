@@ -288,6 +288,40 @@
   white-space: pre;
 }
 
+/* shiki 高亮：shiki 同時吐 `--shiki-light`／`--shiki-dark` 兩套色，這裡依 `.dark` 切；
+   底色沿用上面那個統一 chip 底 */
+.markdown pre.shiki {
+  background: color-mix(in oklch, var(--foreground) 9%, transparent);
+}
+
+.markdown pre.shiki span {
+  color: var(--shiki-light);
+}
+
+.dark .markdown pre.shiki span {
+  color: var(--shiki-dark);
+}
+
+/* 長程式碼收起來時的「展開（共 N 行）」 */
+.markdown .code-toggle {
+  display: block;
+  width: 100%;
+  margin: -0.1em 0 0.5em;
+  padding: 0.2em 0.5em;
+  border: 1px dashed color-mix(in oklch, var(--foreground) 16%, transparent);
+  border-radius: 0.4em;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 0.85em;
+  text-align: center;
+  transition: color 120ms, border-color 120ms;
+}
+
+.markdown .code-toggle:hover {
+  border-color: color-mix(in oklch, var(--foreground) 30%, transparent);
+  color: var(--foreground);
+}
+
 .markdown blockquote {
   margin: 0.5em 0;
   padding-left: 0.7em;

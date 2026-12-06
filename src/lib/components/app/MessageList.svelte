@@ -5,6 +5,7 @@
   import { tick } from "svelte";
   import * as Collapsible from "$lib/components/ui/collapsible/index.js";
   import { patchStat } from "$lib/diff.js";
+  import { codeEnhance } from "$lib/highlight.js";
   import { isWebPage, rightPane } from "$lib/rightPane.svelte.js";
   import { renderMarkdown } from "$lib/markdown.js";
   import { rpc, type ChatItem } from "$lib/rpc.svelte.js";
@@ -103,7 +104,8 @@
       {#if item.role === "user"}
         <div class="flex justify-end">
           <div
-            class="markdown max-w-[85%] break-words rounded-2xl bg-secondary px-3 py-2 text-secondary-foreground"
+            class="markdown max-w-[85%] break-words rounded-2xl bg-secondary px-3 py-2 text-secondary-foreground md:max-w-[70%]"
+            use:codeEnhance
           >
             <!-- eslint-disable-next-line svelte/no-at-html-tags -- DOMPurify 已經洗過 -->
             {@html renderMarkdown(item.text)}
@@ -186,6 +188,7 @@
             <div
               class="markdown break-words leading-relaxed"
               class:text-muted-foreground={item.streaming}
+              use:codeEnhance={item.streaming}
             >
               <!-- eslint-disable-next-line svelte/no-at-html-tags -- DOMPurify 已經洗過 -->
               {@html renderMarkdown(item.text)}<!--

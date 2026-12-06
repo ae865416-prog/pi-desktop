@@ -218,6 +218,101 @@ pub fn preview_page(workspace: String, path: String) -> Result<PreviewInfo, Stri
     })
 }
 
+/// 本機 dev server 探測結果（ADR-0006 後續：在右欄直接開 `localhost:port`）
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeReport {
+    /// 有沒有人在聽
+    pub reachable: bool,
+    /// 給前端顯示的一句話（連上或連不上的理由）
+    pub message: String,
+}
+
+/// 解析 `http://host:port/path`，回傳（scheme, host, port）
+///
+/// 只拿來決定「能不能在右欄開」：host 必須是本機（localhost／127.0.0.1／[::1]）。
+/// 外面的網站還是丟系統瀏覽器，WebView 不當瀏覽器用。
+fn parse_local_url(url: &str) -> Result<(String, String, u16), String> {
+    let trimmed = url.trim();
+    let (scheme, rest) = match trimmed.split_once("://") {
+        Some((scheme, rest)) => (scheme.to_ascii_lowercase(), rest),
+        None => return Err("網址少了 http:// 或 https://".to_string()),
+    };
+    if scheme != "http" && scheme != "https" {
+        return Err("只支援 http／https".to_string());
+    }
+    let authority = rest
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default()
+        .rsplit('@')
+        .next()
+        .unwrap_or_default();
+    let default_port = if scheme == "https" { 443 } else { 80 };
+    let (host, port) = if let Some(inner) = authority.strip_prefix('[') {
+        // IPv6：[::1]:1420
+        let (addr, tail) = inner.split_once(']').ok_or("IPv6 網址壞了")?;
+        let port = match tail.strip_prefix(':') {
+            Some(port) if !port.is_empty() => port.parse::<u16>().map_err(|_| "連接埠壞了")?,
+            _ => default_port,
+        };
+        (format!("[{addr}]"), port)
+    } else {
+        match authority.rsplit_once(':') {
+            Some((host, port)) if !port.is_empty() => (
+                host.to_string(),
+                port.parse::<u16>().map_err(|_| "連接埠壞了")?,
+            ),
+            _ => (authority.to_string(), default_port),
+        }
+    };
+    let local = host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "[::1]";
+    if !local {
+        return Err("只有本機網址（localhost／127.0.0.1）能在這裡預覽".to_string());
+    }
+    Ok((scheme, host, port))
+}
+
+/// 探一下本機 dev server 起來了沒（TCP 連得上就算活著）。
+///
+/// 為什麼不用 HTTP 請求：只要知道「有沒有在聽」，一條 TCP 就夠，
+/// 也就不用為了探測再拉一套 HTTP client 進來。
+#[tauri::command]
+pub fn probe_local_url(url: String) -> Result<ProbeReport, String> {
+    use std::net::ToSocketAddrs as _;
+
+    let (scheme, host, port) = parse_local_url(&url)?;
+    let target = format!("{host}:{port}");
+    let address = target
+        .to_socket_addrs()
+        .map_err(|e| format!("網址解析失敗：{target}（{e}）"))?
+        .next();
+    let report = match address {
+        Some(address) => match std::net::TcpStream::connect_timeout(
+            &address,
+            std::time::Duration::from_millis(1200),
+        ) {
+            Ok(_) => ProbeReport {
+                reachable: true,
+                message: format!("{scheme}://{host}:{port} 有服務在聽"),
+            },
+            Err(error) => ProbeReport {
+                reachable: false,
+                message: format!(
+                    "{scheme}://{host}:{port} 連不上：{error}（dev server 還沒起來？）"
+                ),
+            },
+        },
+        None => ProbeReport {
+            reachable: false,
+            message: format!("找不到 {target} 對應的位址"),
+        },
+    };
+    #[cfg(debug_assertions)]
+    crate::logln!("[preview] probe {url} → {}", report.message);
+    Ok(report)
+}
+
 /// 把請求路徑拆成「工作區」與「工作區內相對路徑」
 fn parse_uri(uri_path: &str) -> Result<(PathBuf, String), String> {
     let trimmed = uri_path.trim_start_matches('/');
@@ -362,5 +457,26 @@ mod tests {
         assert_eq!(empty, "");
 
         assert!(parse_uri("/%%%/x").is_err());
+    }
+
+    #[test]
+    fn parse_local_url_only_allows_this_machine() {
+        assert_eq!(
+            parse_local_url("http://localhost:1420/").unwrap(),
+            ("http".into(), "localhost".into(), 1420)
+        );
+        assert_eq!(
+            parse_local_url("https://127.0.0.1").unwrap(),
+            ("https".into(), "127.0.0.1".into(), 443)
+        );
+        assert_eq!(
+            parse_local_url("http://[::1]:5173/app?x=1").unwrap(),
+            ("http".into(), "[::1]".into(), 5173)
+        );
+        // 外面的網站不進右欄
+        assert!(parse_local_url("https://example.com").is_err());
+        // 不是 http(s) 也不收
+        assert!(parse_local_url("file:///C:/x.html").is_err());
+        assert!(parse_local_url("localhost:1420").is_err());
     }
 }

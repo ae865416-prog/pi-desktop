@@ -15,6 +15,8 @@
       const initial = await invoke<string | null>("initial_workspace").catch(() => null);
       const cwd = initial ?? settings.workspace;
       if (initial && initial !== settings.workspace) settings.setWorkspace(initial);
+      // 先問一次信任（Rust 讀 state.json 決定 spawn 要帶 `-a` 還是 `-na`）
+      if (cwd) await rpc.loadTrust(cwd).catch(() => {});
       if (cwd && !rpc.running) await rpc.start(cwd).catch(() => {});
     })();
   });

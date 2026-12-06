@@ -2,7 +2,11 @@
   import Send from "@lucide/svelte/icons/send";
   import Check from "@lucide/svelte/icons/check";
   import ChevronUp from "@lucide/svelte/icons/chevron-up";
+  import Cpu from "@lucide/svelte/icons/cpu";
+  import DatabaseZap from "@lucide/svelte/icons/database-zap";
+  import ListOrdered from "@lucide/svelte/icons/list-ordered";
   import Search from "@lucide/svelte/icons/search";
+  import Zap from "@lucide/svelte/icons/zap";
   import { onMount, tick } from "svelte";
   import { Button } from "$lib/components/ui/button/index.js";
   import * as Select from "$lib/components/ui/select/index.js";
@@ -332,7 +336,7 @@
         {/each}
       </div>
     {/if}
-    <div class="flex flex-wrap items-center gap-x-2 gap-y-1 pt-1 text-xs text-muted-foreground">
+    <div class="chip-row flex flex-wrap items-center gap-x-2 gap-y-1 pt-1 text-xs text-muted-foreground">
       <!-- 權限：三段收成一個「往上展開」的選單，按鈕文字就是目前這一段 -->
       <Select.Root
         type="single"
@@ -364,7 +368,7 @@
         {#snippet trigger(toggle)}
           <button
             type="button"
-            class={ghostChip}
+            class="{ghostChip} chip"
             title="上下文用量（點開看明細）"
             onclick={toggle}
           >
@@ -374,7 +378,8 @@
                 style="width: {Math.min(100, rpc.contextUsage?.percent ?? 0)}%"
               ></span>
             </span>
-            上下文 {formatTokens(rpc.contextUsage?.tokens)}
+            <span class="chip-label">上下文</span>
+            {formatTokens(rpc.contextUsage?.tokens)}
           </button>
         {/snippet}
         <div class="space-y-1 p-2">
@@ -392,7 +397,9 @@
       <!-- 輪次／動作 -->
       <PopoverPanel width="w-64">
         {#snippet trigger(toggle)}
-          <button type="button" class={ghostChip} title="第幾輪、這一輪第幾個動作（點開看明細）" onclick={toggle}>
+          <button type="button" class="{ghostChip} chip" title="第幾輪、這一輪第幾個動作（點開看明細）" onclick={toggle}>
+            <ListOrdered class="size-3 shrink-0" />
+            <span class="chip-label">輪次</span>
             {rpc.turn} 輪 · {rpc.step} 步
           </button>
         {/snippet}
@@ -412,7 +419,9 @@
       <!-- 速度 -->
       <PopoverPanel width="w-64">
         {#snippet trigger(toggle)}
-          <button type="button" class={ghostChip} title="輸出速度（點開看明細）" onclick={toggle}>
+          <button type="button" class="{ghostChip} chip" title="輸出速度（點開看明細）" onclick={toggle}>
+            <Zap class="size-3 shrink-0" />
+            <span class="chip-label">速度</span>
             {formatSpeed(rpc.tokensPerSecond)}
           </button>
         {/snippet}
@@ -430,8 +439,10 @@
       <!-- 緩存命中 -->
       <PopoverPanel width="w-64">
         {#snippet trigger(toggle)}
-          <button type="button" class={ghostChip} title="提示詞快取命中率（點開看明細）" onclick={toggle}>
-            緩存命中 {formatPercent(rpc.cacheHitPercent)}
+          <button type="button" class="{ghostChip} chip" title="提示詞快取命中率（點開看明細）" onclick={toggle}>
+            <DatabaseZap class="size-3 shrink-0" />
+            <span class="chip-label">緩存命中</span>
+            {formatPercent(rpc.cacheHitPercent)}
           </button>
         {/snippet}
         <div class="space-y-1 p-2">
@@ -451,12 +462,13 @@
             {#snippet trigger(toggle)}
               <button
                 type="button"
-                class="flex h-6 max-w-56 items-center gap-1 rounded-md px-1.5 text-[11px] transition-colors hover:bg-muted/60"
+                class="chip flex h-6 max-w-56 items-center gap-1 rounded-md px-1.5 text-[11px] transition-colors hover:bg-muted/60"
                 title="模型與思考檔位"
                 onclick={toggle}
               >
-                <span class="truncate">{modelLabel}</span>
-                <span class="shrink-0 text-muted-foreground">
+                <Cpu class="size-3 shrink-0" />
+                <span class="truncate chip-label">{modelLabel}</span>
+                <span class="shrink-0 text-muted-foreground chip-label">
                   {thinkingLabels[thinkingValue] ?? thinkingValue}
                 </span>
                 <ChevronUp class="size-3 shrink-0 opacity-60" />
@@ -520,7 +532,7 @@
           onclick={() => void send()}
         >
           <Send class="size-3.5" />
-          送出
+          <span class="chip-label">送出</span>
         </Button>
       </div>
     </div>
@@ -534,3 +546,21 @@
     <span class="tabular-nums text-foreground">{value}</span>
   </div>
 {/snippet}
+
+<style>
+  /* 窄欄底排：只留 icon＋數值，滑過才吐出文字（避免整排換行變成兩三層） */
+  .chip-row {
+    container-type: inline-size;
+  }
+
+  @container (max-width: 34rem) {
+    .chip-label {
+      display: none;
+    }
+
+    .chip:hover .chip-label,
+    .chip:focus-visible .chip-label {
+      display: inline;
+    }
+  }
+</style>

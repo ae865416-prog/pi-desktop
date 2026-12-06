@@ -4,6 +4,7 @@ mod models;
 mod preview;
 mod rpc;
 mod sessions;
+mod trust;
 mod window_state;
 
 use tauri::Manager;
@@ -98,8 +99,13 @@ pub fn run() {
             git::git_changes,
             git::git_diff,
             sessions::list_sessions,
+            sessions::delete_session,
+            sessions::rename_session,
+            trust::workspace_trust,
+            trust::set_workspace_trust,
             models::probe_models,
-            preview::preview_page
+            preview::preview_page,
+            preview::probe_local_url
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")

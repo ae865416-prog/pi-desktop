@@ -1,16 +1,42 @@
 <script lang="ts">
   import { open } from "@tauri-apps/plugin-dialog";
   import FolderOpen from "@lucide/svelte/icons/folder-open";
+  import Pencil from "@lucide/svelte/icons/pencil";
   import Play from "@lucide/svelte/icons/play";
   import RefreshCw from "@lucide/svelte/icons/refresh-cw";
+  import ShieldAlert from "@lucide/svelte/icons/shield-alert";
+  import ShieldCheck from "@lucide/svelte/icons/shield-check";
+  import ShieldQuestion from "@lucide/svelte/icons/shield-question";
   import Square from "@lucide/svelte/icons/square";
+  import Trash2 from "@lucide/svelte/icons/trash-2";
   import { Button } from "$lib/components/ui/button/index.js";
+  import {
+    Dialog,
+    DialogContent,
+    DialogDescription,
+    DialogFooter,
+    DialogHeader,
+    DialogTitle,
+  } from "$lib/components/ui/dialog/index.js";
   import { gitChanges } from "$lib/gitChanges.svelte.js";
-  import { rpc } from "$lib/rpc.svelte.js";
+  import { rpc, type PiSession } from "$lib/rpc.svelte.js";
   import { settings } from "$lib/settings.svelte.js";
 
   const workspace = $derived(settings.workspace);
   let busy = $state(false);
+  /** 正在改名的那筆會話（`session.path`）與輸入中的草稿 */
+  let renaming = $state<string | null>(null);
+  let draftName = $state("");
+  /** 正在等二次確認的那筆會話 */
+  let pendingDelete = $state<PiSession | null>(null);
+  let deleteBusy = $state(false);
+  let deleteError = $state<string | null>(null);
+  /** 專案信任詢問（ADR-0009：每個資料夾問一次，答案進 state.json） */
+  let trustOpen = $state(false);
+  let trustBusy = $state(false);
+  let trustError = $state<string | null>(null);
+  /** 已經問過哪個資料夾（避免 effect 反复彈窗） */
+  let trustAskedFor = $state<string | null>(null);
 
   // 換工作區、或一輪對話跑完就重抓變更清單（右欄「更變」的筆數靠它）
   $effect(() => {
@@ -27,10 +53,47 @@
     void rpc.loadSessions();
   });
 
+  // 沒問過信任的資料夾就彈一次（不問的話專案 extensions／skills 會被 pi 默默跳過）；
+  // 要等信任真的讀回來（`trustCheckedFor`）才判斷，不然「還在讀」會誤彈
+  $effect(() => {
+    const cwd = rpc.cwd ?? settings.workspace;
+    if (!cwd || rpc.trust !== null || rpc.trustCheckedFor !== cwd) return;
+    if (trustAskedFor === cwd) return;
+    trustAskedFor = cwd;
+    trustError = null;
+    trustOpen = true;
+  });
+
+  async function answerTrust(trusted: boolean | null): Promise<void> {
+    const target = settings.workspace ?? undefined;
+    trustBusy = true;
+    trustError = null;
+    try {
+      await rpc.setTrust(trusted, target);
+      trustOpen = false;
+      // 剛選完資料夾還沒開會話（或剛剛因為沒答案而停下）就把 pi 拉起來
+      if (target && !rpc.running && settings.workspace === target) await startSession();
+    } catch (e) {
+      trustError = e instanceof Error ? e.message : String(e);
+    } finally {
+      trustBusy = false;
+    }
+  }
+
   async function pickWorkspace(): Promise<void> {
     const picked = await open({ directory: true, multiple: false, title: "選擇工作區資料夾" });
     if (typeof picked !== "string") return;
     settings.setWorkspace(picked);
+    // 換資料夾就重新問一次信任（ADR-0009：每個資料夾問一次）
+    trustAskedFor = null;
+    await rpc.loadTrust(picked).catch(() => {});
+    if (rpc.trust === null) {
+      // 答案還沒下來：先別 spawn，等信任對話框回答（沒問過就默默跳過專案資源才是真坑）
+      trustError = null;
+      trustAskedFor = picked;
+      trustOpen = true;
+      return;
+    }
     // 選完就直接開，不用再按一次「新會話」
     await startSession();
   }
@@ -80,6 +143,63 @@
     if (days < 30) return `${days} 天前`;
     return new Date(ms).toLocaleDateString("zh-TW");
   }
+
+  function fileSize(bytes: number): string {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function startRename(session: PiSession): void {
+    renaming = session.path;
+    draftName = session.title;
+  }
+
+  function cancelRename(): void {
+    renaming = null;
+    draftName = "";
+  }
+
+  async function commitRename(session: PiSession): Promise<void> {
+    const name = draftName.trim();
+    const target = rpc.sessions.find((item) => item.path === session.path) ?? session;
+    cancelRename();
+    if (!name || name === target.title) return;
+    busy = true;
+    try {
+      await rpc.renameSession(target, name);
+    } catch (e) {
+      rpc.sessionsError = e instanceof Error ? e.message : String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  function askDelete(session: PiSession): void {
+    deleteError = null;
+    pendingDelete = session;
+  }
+
+  async function confirmDelete(): Promise<void> {
+    const target = pendingDelete;
+    if (!target) return;
+    deleteBusy = true;
+    deleteError = null;
+    try {
+      await rpc.deleteSession(target);
+      pendingDelete = null;
+    } catch (e) {
+      deleteError = e instanceof Error ? e.message : String(e);
+    } finally {
+      deleteBusy = false;
+    }
+  }
+
+  /** 輸入框一出現就抓焦點（改名不用再點一下） */
+  function autofocus(node: HTMLInputElement): void {
+    node.focus();
+    node.select();
+  }
 </script>
 
 <aside
@@ -105,6 +225,28 @@
           新會話
         </Button>
       </div>
+      {#if workspace}
+        <button
+          type="button"
+          class="mt-1.5 flex w-full items-center gap-1 rounded px-1 py-0.5 text-[10px] text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
+          title="專案信任：決定 pi 要不要載入這個資料夾的 .pi/settings.json、project extensions 與 skills"
+          onclick={() => {
+            trustError = null;
+            trustOpen = true;
+          }}
+        >
+          {#if rpc.trust === "trusted"}
+            <ShieldCheck class="size-3 text-emerald-500" />
+            <span>已信任專案資源</span>
+          {:else if rpc.trust === "untrusted"}
+            <ShieldAlert class="size-3 text-amber-500" />
+            <span>未信任（專案資源不載入）</span>
+          {:else}
+            <ShieldQuestion class="size-3" />
+            <span>還沒問過信任</span>
+          {/if}
+        </button>
+      {/if}
     </div>
 
     <div class="rounded-lg border border-sidebar-border p-2 text-xs">
@@ -135,22 +277,68 @@
       {:else}
         <div class="mt-1 max-h-52 space-y-0.5 overflow-y-auto">
           {#each rpc.sessions as session (session.path)}
-            <button
-              type="button"
-              class="flex w-full items-baseline gap-1.5 rounded px-1 py-0.5 text-left hover:bg-sidebar-accent {session.path ===
-              rpc.sessionPath
-                ? 'text-foreground'
-                : 'text-muted-foreground'}"
-              aria-label={`接續會話 ${session.title}`}
-              title={`${session.path}\n${session.cwd}`}
-              disabled={busy}
-              onclick={() => void resumeSession(session.path)}
-            >
-              <span class="truncate">{session.title || session.id.slice(0, 8)}</span>
-              <span class="ml-auto shrink-0 text-[10px] opacity-70">
-                {relativeTime(session.updated_ms)}
-              </span>
-            </button>
+            {#if renaming === session.path}
+              <input
+                class="w-full rounded border border-sidebar-border bg-background px-1 py-0.5 text-xs text-foreground outline-none focus:border-ring"
+                bind:value={draftName}
+                use:autofocus
+                maxlength="80"
+                aria-label="會話名稱"
+                onkeydown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    void commitRename(session);
+                  } else if (event.key === "Escape") {
+                    event.preventDefault();
+                    cancelRename();
+                  }
+                }}
+                onblur={() => void commitRename(session)}
+              />
+            {:else}
+              <div
+                class="group flex w-full items-center gap-1 rounded hover:bg-sidebar-accent {session.path ===
+                rpc.sessionPath
+                  ? 'text-foreground'
+                  : 'text-muted-foreground'}"
+              >
+                <button
+                  type="button"
+                  class="flex min-w-0 flex-1 items-baseline gap-1.5 px-1 py-0.5 text-left"
+                  aria-label={`接續會話 ${session.title}`}
+                  title={`${session.path}\n${session.cwd}`}
+                  disabled={busy}
+                  onclick={() => void resumeSession(session.path)}
+                >
+                  <span class="truncate">{session.title || session.id.slice(0, 8)}</span>
+                  <span class="ml-auto shrink-0 text-[10px] opacity-70">
+                    {relativeTime(session.updated_ms)}
+                  </span>
+                </button>
+                <div
+                  class="flex shrink-0 items-center opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
+                >
+                  <button
+                    type="button"
+                    class="rounded p-0.5 text-muted-foreground hover:bg-background hover:text-foreground"
+                    aria-label={`改名 ${session.title}`}
+                    title="改名"
+                    onclick={() => startRename(session)}
+                  >
+                    <Pencil class="size-3" />
+                  </button>
+                  <button
+                    type="button"
+                    class="rounded p-0.5 text-muted-foreground hover:bg-background hover:text-destructive"
+                    aria-label={`刪除 ${session.title}`}
+                    title="刪除（丟資源回收桶）"
+                    onclick={() => askDelete(session)}
+                  >
+                    <Trash2 class="size-3" />
+                  </button>
+                </div>
+              </div>
+            {/if}
           {/each}
         </div>
       {/if}
@@ -202,4 +390,105 @@
       session {rpc.sessionId?.slice(0, 8) ?? "—"}
     </div>
   </div>
+
+  <!-- 專案信任詢問（ADR-0009：答案進 GUI 自己的 state.json，絕不寫 ~/.pi/agent/trust.json） -->
+  <Dialog
+    open={trustOpen}
+    onOpenChange={(next) => {
+      if (!trustBusy) trustOpen = next;
+    }}
+  >
+    <DialogContent class="max-w-md">
+      <DialogHeader>
+        <DialogTitle>信任這個資料夾？</DialogTitle>
+        <DialogDescription>
+          pi 的 RPC 模式看不見內建的信任提示，沒問就默默跳過專案資源。這個答案只存本程式的
+          state.json，下一次換回來不再問。
+        </DialogDescription>
+      </DialogHeader>
+      <div class="space-y-1.5 rounded-lg border p-2 text-xs">
+        <div class="truncate font-medium" title={settings.workspace ?? ""}>
+          {settings.workspace ?? "尚未選擇資料夾"}
+        </div>
+        <div class="text-muted-foreground">
+          信任：載入這個資料夾的 <code class="rounded bg-muted px-1">.pi/settings.json</code>、project
+          extensions 與 skills（跟 TUI 同行為）
+        </div>
+        <div class="text-muted-foreground">
+          不信任：只跑全域設定，專案裡的資源全不載入
+        </div>
+      </div>
+      {#if trustError}
+        <div class="break-words text-xs text-destructive">{trustError}</div>
+      {/if}
+      <DialogFooter>
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={trustBusy}
+          onclick={() => {
+            trustOpen = false;
+            trustAskedFor = null;
+          }}
+        >
+          稍後再問
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={trustBusy}
+          onclick={() => void answerTrust(false)}
+        >
+          不信任
+        </Button>
+        <Button size="sm" disabled={trustBusy} onclick={() => void answerTrust(true)}>
+          信任
+        </Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
+
+  <!-- 刪會話的二次確認（ADR-0004：顯示檔名／大小／時間，只准刪清單裡的） -->
+  <Dialog
+    open={pendingDelete !== null}
+    onOpenChange={(next) => {
+      if (!next && !deleteBusy) pendingDelete = null;
+    }}
+  >
+    <DialogContent class="max-w-md">
+      <DialogHeader>
+        <DialogTitle>刪除這個會話？</DialogTitle>
+        <DialogDescription>
+          會話檔、ACP 側車與它的子代理紀錄都會丟到系統資源回收桶，之後還撈得回來
+        </DialogDescription>
+      </DialogHeader>
+      {#if pendingDelete}
+        <div class="space-y-1 rounded-lg border p-2 text-xs">
+          <div class="truncate font-medium" title={pendingDelete.title}>{pendingDelete.title}</div>
+          <div class="text-muted-foreground">
+            {fileSize(pendingDelete.size)} · {relativeTime(pendingDelete.updated_ms)}
+          </div>
+          <div class="break-all text-[10px] text-muted-foreground/70">
+            {pendingDelete.path}
+          </div>
+        </div>
+      {/if}
+      {#if deleteError}
+        <div class="break-words text-xs text-destructive">{deleteError}</div>
+      {/if}
+      <DialogFooter>
+        <Button variant="outline" size="sm" disabled={deleteBusy} onclick={() => (pendingDelete = null)}>
+          取消
+        </Button>
+        <Button
+          variant="destructive"
+          size="sm"
+          disabled={deleteBusy}
+          onclick={() => void confirmDelete()}
+        >
+          {deleteBusy ? "丟回收桶…" : "刪除"}
+        </Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
 </aside>

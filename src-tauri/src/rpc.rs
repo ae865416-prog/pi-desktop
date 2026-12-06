@@ -15,6 +15,8 @@ use std::thread;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
+use crate::trust;
+
 pub const EVENT_RECORD: &str = "rpc://record";
 pub const EVENT_STDERR: &str = "rpc://stderr";
 pub const EVENT_EXIT: &str = "rpc://exit";
@@ -50,6 +52,8 @@ enum RecordPayload {
 #[derive(Serialize, Clone)]
 struct ExitPayload {
     code: Option<i32>,
+    /// 死掉的是哪一顆：重新啟動時舊世代也會收到 exit，前端靠這個分辨殘響
+    pid: u32,
 }
 
 /// 權限三段（ADR-0003）：readonly／confirm／full。
@@ -171,9 +175,14 @@ pub(crate) fn build_pi_command(
     session: Option<&str>,
     extra_args: &[String],
     gate: Option<&GateSetup>,
+    trust: crate::trust::Decision,
 ) -> Command {
     let mut cmd = Command::new(bin);
     cmd.arg("--mode").arg("rpc");
+    // 專案信任：問過就帶 `-a`／`-na`（ADR-0009；優先於 defaultProjectTrust）
+    for arg in crate::trust::trust_args(trust) {
+        cmd.arg(arg);
+    }
     if let Some(session) = session {
         if !session.trim().is_empty() {
             cmd.arg("--session").arg(session);
@@ -243,8 +252,16 @@ pub fn rpc_start(
 
     let bin = resolve_pi_bin();
     let extra = extra_args.unwrap_or_default();
+    let trust = trust::read_decision(&trust::state_file(&app)?, &cwd);
     let mut child = {
-        let mut cmd = build_pi_command(&bin, &cwd_path, session.as_deref(), &extra, Some(&gate));
+        let mut cmd = build_pi_command(
+            &bin,
+            &cwd_path,
+            session.as_deref(),
+            &extra,
+            Some(&gate),
+            trust,
+        );
         cmd.spawn()
             .map_err(|e| format!("啟動 pi 失敗（{bin}）：{e}"))?
     };
@@ -263,7 +280,7 @@ pub fn rpc_start(
         .ok_or_else(|| "拿不到 pi 的 stderr".to_string())?;
     let pid = child.id();
 
-    spawn_stdout_reader(app.clone(), stdout, state.0.clone());
+    spawn_stdout_reader(app.clone(), stdout, state.0.clone(), pid);
     spawn_stderr_reader(app, stderr);
 
     {
@@ -361,6 +378,7 @@ fn spawn_stdout_reader(
     app: AppHandle,
     stream: impl Read + Send + 'static,
     shared: Arc<Mutex<Option<RpcSession>>>,
+    pid: u32,
 ) {
     thread::spawn(move || {
         let mut reader = BufReader::new(stream);
@@ -398,7 +416,7 @@ fn spawn_stdout_reader(
                 }
             }
         }
-        let _ = app.emit(EVENT_EXIT, ExitPayload { code });
+        let _ = app.emit(EVENT_EXIT, ExitPayload { code, pid });
     });
 }
 
@@ -451,7 +469,7 @@ mod tests {
     fn spawn_pi_and_get_state() {
         let bin = resolve_pi_bin();
         let cwd = std::env::temp_dir();
-        let mut child = build_pi_command(&bin, &cwd, None, &[], None)
+        let mut child = build_pi_command(&bin, &cwd, None, &[], None, None)
             .spawn()
             .expect("spawn pi");
         let mut stdin = child.stdin.take().expect("stdin");
@@ -488,6 +506,21 @@ mod tests {
         assert!(value["data"]["sessionId"].is_string(), "sessionId 應該存在");
     }
 
+    /// 專案信任的答案要變成 `-a`／`-na`（ADR-0009 決策三）
+    #[test]
+    fn trust_flag_follows_the_decision() {
+        let cwd = std::env::temp_dir();
+        let args_for = |trust: trust::Decision| -> Vec<String> {
+            build_pi_command("pi", &cwd, None, &[], None, trust)
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        };
+        assert_eq!(args_for(Some(true)), vec!["--mode", "rpc", "-a"]);
+        assert_eq!(args_for(Some(false)), vec!["--mode", "rpc", "-na"]);
+        assert_eq!(args_for(None), vec!["--mode", "rpc"]);
+    }
+
     /// gate 參數要真的進到命令列與環境變數（ADR-0009 的掛載方式）。
     #[test]
     fn gate_args_are_wired() {
@@ -497,7 +530,7 @@ mod tests {
             gate_file: PathBuf::from("C:/x/gate.json"),
             tier: Tier::ReadOnly,
         };
-        let cmd = build_pi_command("pi", &cwd, None, &[], Some(&gate));
+        let cmd = build_pi_command("pi", &cwd, None, &[], Some(&gate), None);
         let args: Vec<String> = cmd
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
@@ -536,6 +569,7 @@ mod tests {
                     tier,
                     ..gate.clone()
                 }),
+                None,
             );
             let args: Vec<String> = cmd
                 .get_args()

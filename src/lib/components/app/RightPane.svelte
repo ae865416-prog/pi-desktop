@@ -2,6 +2,7 @@
   import ArrowUpRight from "@lucide/svelte/icons/arrow-up-right";
   import ChevronLeft from "@lucide/svelte/icons/chevron-left";
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
+  import ExternalLink from "@lucide/svelte/icons/external-link";
   import PanelRightClose from "@lucide/svelte/icons/panel-right-close";
   import RefreshCw from "@lucide/svelte/icons/refresh-cw";
   import RotateCw from "@lucide/svelte/icons/rotate-cw";
@@ -261,7 +262,7 @@
         type="button"
         class="rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-30"
         title="重新載入"
-        disabled={!rightPane.preview}
+        disabled={!rightPane.preview && !rightPane.remoteUrl}
         onclick={() => rightPane.reloadPreview()}
       >
         <RotateCw class="size-3.5" />
@@ -269,22 +270,31 @@
       <input
         bind:value={rightPane.addressBar}
         class="min-w-0 flex-1 rounded-md border border-input bg-background px-2 py-1 font-mono text-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring"
-        placeholder="輸入 HTTP(S) 地址（系統瀏覽器開）或工作區檔案路徑"
+        placeholder="http://localhost:1420 或工作區檔案路徑"
         spellcheck="false"
         autocomplete="off"
       />
       <button
         type="submit"
         class="rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-        title="開啟"
+        title="在本欄開啟（本機網址）或開檔案"
       >
         <ArrowUpRight class="size-3.5" />
       </button>
       <button
         type="button"
         class="rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-30"
+        title="用系統瀏覽器開啟"
+        disabled={!rightPane.remoteUrl}
+        onclick={() => void rightPane.openInSystemBrowser()}
+      >
+        <ExternalLink class="size-3.5" />
+      </button>
+      <button
+        type="button"
+        class="rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-30"
         title="關閉並清空瀏覽器（釋放記憶體）"
-        disabled={!rightPane.preview && !rightPane.previewError}
+        disabled={!rightPane.preview && !rightPane.remoteUrl && !rightPane.previewError}
         onclick={() => rightPane.closePreview()}
       >
         <X class="size-3.5" />
@@ -376,6 +386,17 @@
     {:else if rightPane.tab === "browser"}
       {#if rightPane.previewLoading}
         <div class="p-3 text-xs text-muted-foreground">載入中…</div>
+      {:else if rightPane.remoteUrl}
+        {#key rightPane.previewNonce}
+          <!-- dev server：真 http origin，sandbox 留 allow-same-origin 否則 HMR／storage 全炸；
+               子框架拿不到 __TAURI_INTERNALS__（init script 是 main-frame-only），IPC 不可能 -->
+          <iframe
+            title={rightPane.remoteUrl}
+            class="absolute inset-0 size-full border-0 bg-white"
+            sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups"
+            src={rightPane.remoteUrl}
+          ></iframe>
+        {/key}
       {:else if srcdoc}
         {#key rightPane.previewNonce}
           <iframe
@@ -387,9 +408,9 @@
         {/key}
       {:else}
         <div class="flex h-full items-center justify-center p-6 text-center text-xs text-muted-foreground">
-          輸入 HTTP(S) 地址開始瀏覽（會用系統瀏覽器開）；
+          輸入本機網址（例如 http://localhost:1420）在這裡看 dev server；
           <br />
-          或點訊息裡 agent 產出的 .html 檔案，在這裡直接看內容。
+          或點訊息裡 agent 產出的 .html 檔案直接看內容。
         </div>
       {/if}
     {:else if plainPatch}
