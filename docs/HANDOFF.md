@@ -31,6 +31,6 @@
 - **`set_model` 回應晚於 `get_state`**：命令別一次全灌進 RPC，要等 `set_model` 回完再問下一件事（ADR-0002 修訂段）。
 - **pi 內建斜線號令（`/model`、`/settings`…）在 RPC 不存在**，只有 `get_commands` 那批走 `prompt`；別在 UI 列不存在的指令（`/reload` 是自己接的）。
 - **dev 版 exe 內建 `devUrl` `http://localhost:1420`**（`src-tauri/tauri.conf.json:8`）：直接跑 `src-tauri/target/debug/pi-desktop.exe` 前要先 `npm run dev`，否則前端沒載入、不會 spawn pi。
-- **vite 快取會吐空的 Composer**：DOM 只剩表頭＋訊息區。判定 `curl -s "http://localhost:1420/src/lib/components/app/Composer.svelte" | wc -c`（正常五萬多、壞掉 938）→ `touch` 該檔重編再 reload。
+- **dev server 會把「空的 Composer」留在快取**：編輯 `Composer.svelte` 當下 vite 可能在寫入中途讀到空檔，把編譯結果（空元件）存進無 query 的那個 key，之後視窗就沒有輸入框。判定 `curl -s "http://localhost:1420/src/lib/components/app/Composer.svelte" | wc -c`（938 = 壞、十萬多 = 好；加 `?t=1` 一定正常，所以要看無參數那個）→ `touch` 該檔等 4 秒再 reload 就會好。改完 `.svelte` 後建議先確認一次再跟人家說「開好了」。
 - 想看 UI 的 store：dev 時 `window.__piDesktop = { rightPane, rpc, settings, gitChanges }`，配 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222` 用 CDP 截圖（`tmp/cdp.mjs` 等，tmp/ 已 ignore）。
 - 坑況索引：`docs/adr/0009-high-risk-and-branching.md`（決策）、`docs/adr/0008-toolchain-env.md`（工具鏈）。驗收腳本：`scripts/check-models.mjs [level]`、`scripts/check-gate.mjs readonly|confirm|full "<prompt>"`。
