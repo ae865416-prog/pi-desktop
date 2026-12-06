@@ -21,13 +21,22 @@ type Stored = {
   leftPaneOpen?: boolean;
   rightPaneOpen?: boolean;
   rightPaneTab?: RightPaneTab;
+  /** 右欄開著的分頁（只記種類＋路徑，內容重開再抓） */
+  rightPaneTabs?: StoredTab[];
+  rightPaneActive?: number;
   /** px；沒有 = 流體（clamp），使用者拖過才有數字 */
   leftPaneWidth?: number | null;
   rightPaneWidth?: number | null;
 };
 
-/** 右欄分頁（ADR-0006：狀態放前端 store，重開還原）；瀏覽器分頁的網址不還原 */
-export type RightPaneTab = "file" | "diff" | "browser" | "changes";
+/**
+ * 右欄分頁種類（ADR-0010 改像瀏覽器一樣多分頁）：
+ * `home` 是空白分頁（裡面是啟動按鈕排）、`ops` 是本輪文件（逐筆操作記錄）。
+ */
+export type RightPaneTab = "home" | "file" | "diff" | "browser" | "ops" | "git";
+
+/** 存進 localStorage 的分頁描述：只夠把外殼長回來 */
+export type StoredTab = { kind: RightPaneTab; path: string };
 
 const KEY = "pi-desktop:settings";
 /** 預設思考強度：低，省 token */
@@ -50,7 +59,18 @@ export const LEFT_PANE_FLUID_WIDTH = "clamp(240px, 16vw, 280px)";
 export const RIGHT_PANE_FLUID_WIDTH = "clamp(340px, 24vw, 440px)";
 
 const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
-const RIGHT_PANE_TABS: readonly RightPaneTab[] = ["file", "diff", "browser", "changes"];
+const RIGHT_PANE_TABS: readonly RightPaneTab[] = ["home", "file", "diff", "browser", "ops", "git"];
+/** 舊版（ADR-0006）存的是單一分頁名，`changes` 改名成 `ops` */
+const LEGACY_TABS: Record<string, RightPaneTab> = { changes: "ops" };
+
+function toStoredTab(raw: unknown): StoredTab | null {
+  if (!raw || typeof raw !== "object") return null;
+  const entry = raw as Record<string, unknown>;
+  const kind = typeof entry.kind === "string" ? entry.kind : "";
+  const normalized = LEGACY_TABS[kind] ?? kind;
+  if (!(RIGHT_PANE_TABS as readonly string[]).includes(normalized)) return null;
+  return { kind: normalized as RightPaneTab, path: typeof entry.path === "string" ? entry.path : "" };
+}
 
 function readStored(): Stored {
   try {
@@ -66,6 +86,9 @@ function readStored(): Stored {
         ? data.thinkingLevel
         : undefined;
     const tab = RIGHT_PANE_TABS.find((candidate) => candidate === data.rightPaneTab);
+    const storedTabs = Array.isArray(data.rightPaneTabs)
+      ? data.rightPaneTabs.map(toStoredTab).filter((entry): entry is StoredTab => entry !== null)
+      : [];
     return {
       workspace: typeof data.workspace === "string" && data.workspace ? data.workspace : undefined,
       model:
@@ -76,6 +99,16 @@ function readStored(): Stored {
       leftPaneOpen: typeof data.leftPaneOpen === "boolean" ? data.leftPaneOpen : undefined,
       rightPaneOpen: typeof data.rightPaneOpen === "boolean" ? data.rightPaneOpen : undefined,
       rightPaneTab: tab,
+      rightPaneTabs:
+        storedTabs.length > 0
+          ? storedTabs
+          : tab
+            ? [{ kind: tab, path: "" }]
+            : undefined,
+      rightPaneActive:
+        typeof data.rightPaneActive === "number" && Number.isFinite(data.rightPaneActive)
+          ? Math.max(0, Math.trunc(data.rightPaneActive))
+          : 0,
       leftPaneWidth:
         typeof data.leftPaneWidth === "number" && Number.isFinite(data.leftPaneWidth)
           ? clampPaneWidth(data.leftPaneWidth, "left")
@@ -103,7 +136,10 @@ class SettingsStore {
   thinkingLevel = $state<string>(DEFAULT_THINKING_LEVEL);
   leftPaneOpen = $state<boolean>(DEFAULT_LEFT_PANE_OPEN);
   rightPaneOpen = $state<boolean>(DEFAULT_RIGHT_PANE_OPEN);
-  rightPaneTab = $state<RightPaneTab>("file");
+  rightPaneTab = $state<RightPaneTab>("home");
+  /** 右欄分頁（只存外殼：種類＋路徑）；真正的內容在 rightPane store */
+  rightPaneTabs = $state<StoredTab[]>([]);
+  rightPaneActive = $state(0);
   /** `null` = 流體；數字 = 使用者拖過的固定 px */
   leftPaneWidth = $state<number | null>(null);
   rightPaneWidth = $state<number | null>(null);
@@ -115,7 +151,9 @@ class SettingsStore {
     this.thinkingLevel = stored.thinkingLevel ?? DEFAULT_THINKING_LEVEL;
     this.leftPaneOpen = stored.leftPaneOpen ?? DEFAULT_LEFT_PANE_OPEN;
     this.rightPaneOpen = stored.rightPaneOpen ?? DEFAULT_RIGHT_PANE_OPEN;
-    this.rightPaneTab = stored.rightPaneTab ?? "file";
+    this.rightPaneTab = stored.rightPaneTab ?? "home";
+    this.rightPaneTabs = stored.rightPaneTabs ?? [];
+    this.rightPaneActive = stored.rightPaneActive ?? 0;
     this.leftPaneWidth =
       typeof stored.leftPaneWidth === "number"
         ? fromStored(stored.leftPaneWidth, "left")
@@ -176,6 +214,14 @@ class SettingsStore {
     this.#persist();
   }
 
+  /** 右欄分頁清單（rightPane store 每次開關分頁都會寫回來） */
+  setRightPaneTabs(tabs: StoredTab[], active: number): void {
+    this.rightPaneTabs = tabs;
+    this.rightPaneActive = active;
+    this.rightPaneTab = tabs[active]?.kind ?? tabs[0]?.kind ?? "home";
+    this.#persist();
+  }
+
   /** 拖曳左欄：收 px，超出 200–400 自動夾住 */
   setLeftPaneWidth(px: number): void {
     const width = clampPaneWidth(px, "left");
@@ -212,6 +258,8 @@ class SettingsStore {
       leftPaneOpen: this.leftPaneOpen,
       rightPaneOpen: this.rightPaneOpen,
       rightPaneTab: this.rightPaneTab,
+      rightPaneTabs: this.rightPaneTabs,
+      rightPaneActive: this.rightPaneActive,
       leftPaneWidth: this.leftPaneWidth,
       rightPaneWidth: this.rightPaneWidth,
     };

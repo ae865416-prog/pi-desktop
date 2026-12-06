@@ -17,7 +17,9 @@ if (import.meta.env.DEV) {
     import("$lib/gitChanges.svelte.js"),
     import("$lib/composer.svelte.js"),
     import("$lib/viewport.svelte.js"),
-  ]).then(([rightPane, rpc, settings, gitChanges, composer, viewport]) => {
+    import("$lib/operations.svelte.js"),
+    import("$lib/gitGraph.svelte.js"),
+  ]).then(([rightPane, rpc, settings, gitChanges, composer, viewport, operations, gitGraph]) => {
     (window as unknown as Record<string, unknown>).__piDesktop = {
       rightPane: rightPane.rightPane,
       rpc: rpc.rpc,
@@ -25,6 +27,8 @@ if (import.meta.env.DEV) {
       gitChanges: gitChanges.gitChanges,
       composer: composer.composer,
       viewport: viewport.viewport,
+      operations: operations.operations,
+      gitGraph: gitGraph.gitGraph,
     };
   });
 }

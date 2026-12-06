@@ -1,11 +1,12 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import CenterPane from "$lib/components/app/CenterPane.svelte";
   import LeftPane from "$lib/components/app/LeftPane.svelte";
   import RightPane from "$lib/components/app/RightPane.svelte";
   import * as Sheet from "$lib/components/ui/sheet/index.js";
   import { rpc } from "$lib/rpc.svelte.js";
+  import { rightPane } from "$lib/rightPane.svelte.js";
   import { settings } from "$lib/settings.svelte.js";
   import { viewport } from "$lib/viewport.svelte.js";
 
@@ -24,6 +25,9 @@
     };
     window.addEventListener("keydown", onKeydown);
 
+    // 右欄上次開著哪些分頁先長回來（內容非同步補；瀏覽器分頁只還原空殼）
+    rightPane.restore();
+
     void rpc.loadModels();
     void (async () => {
       // 命令列 `--workspace`／`PI_DESKTOP_OPEN_DIR` 優先於上次記住的工作區
@@ -40,6 +44,13 @@
       window.removeEventListener("keydown", onKeydown);
     };
   });
+  // 工作區一綁定就把右欄那些「還沒抓到內容」的分頁補回來（restore 比 pi 子進程綁 cwd 早）
+  $effect(() => {
+    const cwd = rpc.cwd;
+    if (!cwd) return;
+    untrack(() => void rightPane.fillMissing());
+  });
+
 </script>
 
 <div class="flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground">

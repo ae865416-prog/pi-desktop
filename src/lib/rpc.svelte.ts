@@ -21,6 +21,10 @@ export type ChatItem = {
   toolArgs?: Record<string, unknown>;
   /** tool 跑完的細節（`tool_execution_end.result.details`，edit 會帶 patch／diff） */
   toolDetails?: ToolDetails;
+  /** tool 開始時間（「本輪文件」算相對時間用；舊會話重播沒有就空著） */
+  startedAt?: number;
+  /** tool 結束時間 */
+  endedAt?: number;
   /** 送出當下先插的佔位態：pi 還沒吐任何字，畫面拿它顯示呼吸點點 */
   pending?: boolean;
   /** 佔位開始時間（算「已等 1.2s」） */
@@ -1362,6 +1366,7 @@ class RpcStore {
         toolCallId: typeof record.toolCallId === "string" ? record.toolCallId : undefined,
         toolState: "running",
         toolArgs: toRecord(record.args) ?? undefined,
+        startedAt: Date.now(),
         images: 0,
       },
     ];
@@ -1383,6 +1388,7 @@ class RpcStore {
       if (callId && item.toolCallId && item.toolCallId !== callId) continue;
       if (record.isError === true) item.toolState = "error";
       else item.toolState = "done";
+      item.endedAt = Date.now();
       if (details) item.toolDetails = toToolDetails(details);
       const parsed = blocksToText(result?.content);
       if (parsed.text) item.text = parsed.text;
