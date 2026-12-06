@@ -67,3 +67,10 @@
 - 文件內的 CSP：`default-src 'none'`；只放行 `img-src`／`style-src`／`font-src`／`media-src`／`script-src` 到 `origin` 與 `unsafe-inline`；`connect-src 'none'`、`frame-src 'none'`、`form-action 'none'`。也就是說頁面能畫、能跑自己的 inline script，但**打不出去也抓不到外部網路**。
 - 入口：訊息裡的工具卡只要路徑是 `.html`／`.htm` 且不是 running，標題就寫「在側邊欄預覽」、圖示換地球；點下去直接切到瀏覽器分頁渲染（`rightPane.openTool` 內分流），其他檔案／patch 行為不變。
 - 尚未做（已知）：參考圖那種多分頁 tab strip（`+` 開新分頁、分頁可關）、`file://` 與 `http://localhost` dev server 的直連預覽（後者要處理 Tauri IPC 注入與 CSP，牽涉較大）。
+
+## 更新（2026-12-06）：單欄 diff 自己畫（雙欄行號）
+
+- **CodeMirror 的 `unifiedMergeView` 不能用**：它只有一根 gutter（只吐新檔行號），做不出參考畫面那種「舊│新」雙欄行號。所以單欄改成自製 `src/lib/components/app/UnifiedDiff.svelte` 純 HTML：每列 `flex items-start`、左邊兩格 `w-9 shrink-0 text-right tabular-nums select-none`（舊、新，沒有的那側留白）、中間 `+`／`-` 記號、內容 `min-w-0 flex-1 whitespace-pre-wrap break-all`（`items-start` 讓程式碼折多行時行號仍貼第一行）；hunk 之間補「⋯ 略過 N 行」。
+- **行號在 parser 就算**：`src/lib/diff.ts` 的 `parseUnifiedPatch` 除了 `sides` 之外吐 `rows: UnifiedRow[]`（`{ kind, oldNo, newNo, text }`），計數器照 git 規則走——context 兩邊各 +1、`-` 只加舊、`+` 只加新；不要用陣列 index 或新檔行號回頭湊舊行號（連續刪除會跳號）。
+- `mountMerge()`（`src/lib/codemirror.ts`）只剩並排模式，`mode` 參數移除。捲動接續：並排用 `MountedViewer.getScrollTop/setScrollTop`（容器是 `.cm-mergeView` 本身），單欄由 `UnifiedDiff` 的 `onscroll` 回報給 `RightPane` ＋ `initialScrollTop`／`focusLine` 還原。
+- 附帶改動：`Composer` 拿掉 `@` 提及按鈕（附加檔案就夠），`insertMention()` 一起刪。

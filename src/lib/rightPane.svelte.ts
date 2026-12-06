@@ -7,6 +7,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { parseUnifiedPatch, type DiffSides } from "$lib/diff.js";
 import { rpc, type ChatItem } from "$lib/rpc.svelte.js";
 import { settings, type RightPaneTab } from "$lib/settings.svelte.js";
+import { revealRightPane } from "$lib/viewport.svelte.js";
 
 export type FileSlice = {
   path: string;
@@ -24,6 +25,12 @@ export type DiffPayload = {
   patch: string;
   sides: DiffSides;
 };
+
+/** diff 呈現方式：auto = 依右欄寬度自動選（< 560px 單欄），使用者按了就以按的為準 */
+export type DiffMode = "auto" | "split" | "unified";
+
+/** 右欄寬度低於這個值就自動改用單欄（並排兩邊各 280px 以下讀不下去） */
+export const SPLIT_DIFF_MIN_WIDTH = 560;
 
 /** Rust `preview_page` 的回傳：網頁檔內容 + 給 iframe srcdoc 用的 base */
 export type PreviewPage = {
@@ -43,6 +50,8 @@ export function isWebPage(path: string): boolean {
 class RightPaneStore {
   file = $state<FileSlice | null>(null);
   diff = $state<DiffPayload | null>(null);
+  /** diff 只看單欄或並排（跨分頁存活；重開程式回到 auto） */
+  diffMode = $state<DiffMode>("auto");
   loading = $state(false);
   error = $state<string | null>(null);
 
@@ -115,7 +124,7 @@ class RightPaneStore {
     const rawPath = item.toolArgs?.path ?? item.toolArgs?.file_path;
     const path = typeof rawPath === "string" ? rawPath : null;
     const patch = item.toolDetails?.patch;
-    settings.toggleRightPane(true);
+    revealRightPane();
     if (path && isWebPage(path) && item.toolState !== "running") {
       await this.openPreview(path);
       return;
@@ -136,7 +145,7 @@ class RightPaneStore {
 
   /** 直接吐一份 patch 到 diff 分頁（左欄「變更」清單點檔名時用） */
   showPatch(path: string, patch: string): void {
-    settings.toggleRightPane(true);
+    revealRightPane();
     this.error = null;
     this.diff = { path, patch, sides: parseUnifiedPatch(patch) };
     this.tab = "diff";
@@ -169,7 +178,7 @@ class RightPaneStore {
       this.previewError = "還沒綁定工作區";
       return;
     }
-    settings.toggleRightPane(true);
+    revealRightPane();
     this.tab = "browser";
     this.previewLoading = true;
     this.previewError = null;
@@ -200,7 +209,7 @@ class RightPaneStore {
    * 不會——Tauri 的 init script 全部 `for_main_frame_only: true`，子框架沒 IPC。
    */
   async openRemote(url: string, options: { record?: boolean } = {}): Promise<void> {
-    settings.toggleRightPane(true);
+    revealRightPane();
     this.tab = "browser";
     this.previewLoading = true;
     this.previewError = null;
@@ -312,6 +321,11 @@ class RightPaneStore {
 
   close(): void {
     settings.toggleRightPane(false);
+  }
+
+  /** 按已經選中的那個就退回 auto（標題列那兩顆鈕的雙擊行為） */
+  setDiffMode(mode: "split" | "unified"): void {
+    this.diffMode = this.diffMode === mode ? "auto" : mode;
   }
 }
 

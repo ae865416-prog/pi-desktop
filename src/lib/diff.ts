@@ -19,6 +19,20 @@
 
 import type { Extension } from "@codemirror/state";
 
+/** unified 單欄的一行：`context` 兩邊都有行號、`remove` 只有舊行號、`add` 只有新行號、`gap` 是 hunk 之間被略過的地方 */
+export type UnifiedRowKind = "context" | "remove" | "add" | "gap";
+
+export type UnifiedRow = {
+  kind: UnifiedRowKind;
+  /** 舊檔行號（新增行沒有 → null） */
+  oldNo: number | null;
+  /** 新檔行號（刪除行沒有 → null） */
+  newNo: number | null;
+  /** `gap` 用：兩個 hunk 之間被略過幾行（猜不到就 null） */
+  skipped?: number | null;
+  text: string;
+};
+
 export type DiffSides = {
   oldText: string;
   newText: string;
@@ -29,26 +43,31 @@ export type DiffSides = {
   firstChangedLine: number | null;
   /** 有沒有解析到東西；false 就退回原文渲染 */
   parsed: boolean;
+  /** 單欄（unified）用：每行都帶好舊／新行號，畫面直接雙欄對齊 */
+  rows: UnifiedRow[];
 };
 
 const NO_NEWLINE = "\\ No newline at end of file";
 
-function hunkStart(line: string): { newStart: number } | null {
-  // @@ -old,count +new,count @@
-  const match = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+function hunkStart(line: string): { oldStart: number; newStart: number } | null {
+  // @@ -oldStart,oldCount +newStart,newCount @@
+  const match = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
   if (!match) return null;
-  return { newStart: Number(match[1]) };
+  return { oldStart: Number(match[1]), newStart: Number(match[2]) };
 }
 
 export function parseUnifiedPatch(patch: string): DiffSides {
   const oldLines: string[] = [];
   const newLines: string[] = [];
+  const rows: UnifiedRow[] = [];
   let added = 0;
   let removed = 0;
   let hunks = 0;
   let firstChangedLine: number | null = null;
   let parsed = false;
   let inHunk = false;
+  /** 兩個分開的計數器：context 兩個一起 +1，`-` 只加舊、`+` 只加新 */
+  let oldLineNo = 0;
   let newLineNo = 0;
 
   for (const raw of patch.split(/\r?\n/)) {
@@ -57,9 +76,15 @@ export function parseUnifiedPatch(patch: string): DiffSides {
 
     const header = hunkStart(raw);
     if (header) {
+      // 第二個以後的 hunk：中間那段沒顯示的補一行「略過 N 行」
+      if (inHunk) {
+        const skipped = header.newStart - newLineNo;
+        rows.push({ kind: "gap", oldNo: null, newNo: null, skipped: skipped > 0 ? skipped : null, text: "" });
+      }
       inHunk = true;
       parsed = true;
       hunks += 1;
+      oldLineNo = header.oldStart;
       newLineNo = header.newStart;
       continue;
     }
@@ -71,14 +96,19 @@ export function parseUnifiedPatch(patch: string): DiffSides {
     if (marker === " ") {
       oldLines.push(body);
       newLines.push(body);
+      rows.push({ kind: "context", oldNo: oldLineNo, newNo: newLineNo, text: body });
+      oldLineNo += 1;
       newLineNo += 1;
     } else if (marker === "-") {
       oldLines.push(body);
       removed += 1;
+      rows.push({ kind: "remove", oldNo: oldLineNo, newNo: null, text: body });
       if (firstChangedLine === null) firstChangedLine = newLineNo;
+      oldLineNo += 1;
     } else if (marker === "+") {
       newLines.push(body);
       added += 1;
+      rows.push({ kind: "add", oldNo: null, newNo: newLineNo, text: body });
       if (firstChangedLine === null) firstChangedLine = newLineNo;
       newLineNo += 1;
     } else {
@@ -95,6 +125,7 @@ export function parseUnifiedPatch(patch: string): DiffSides {
     hunks,
     firstChangedLine,
     parsed,
+    rows,
   };
 }
 

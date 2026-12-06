@@ -69,3 +69,12 @@
 - 最大化時只記 `maximized: true` 並沿用上一次的還原尺寸，這樣「最大化 → 關 → 開」不會把尺寸寫成螢幕大小。
 - 拖曳／縮放事件節流 600ms 寫一次，關窗（`CloseRequested`／`Destroyed`）無條件 flush。
 - 前端偏好（模型、思考強度、右欄開關）不放這裡，走 webview 的 `localStorage` `pi-desktop:settings`。
+
+## 更新（2026-12-06）：流體三欄＋即時回饋＋響應式降級
+
+- **寬度全走 CSS 邏輯像素的 `clamp()`，不再有固定大像素**：中間訊息／輸入同一組 `w-full max-w-[clamp(680px,65vw,900px)] mx-auto`（4K 150% 邏輯 2560px 時鎖 900px 置中、1080p 開雙側欄縮到 680–780px）；`tauri.conf.json` 預設 `1280×820`、最小 `420×500`（邏輯像素）。
+- **左右欄**：`settings.leftPaneCssWidth`／`rightPaneCssWidth` 沒拖過時是 `clamp(240px,16vw,280px)`／`clamp(340px,24vw,440px)`；拖過就記實際 px（左 `200–400`、右 `280–640`），雙擊 Resizer 回復流體。Resizer 一律 `hover:bg-primary/40 transition-colors`。
+- **降級靠 `innerWidth`（`src/lib/viewport.svelte.ts`）**：`< 1180px` 自動收右欄、`< 820px` 自動收左欄並把兩欄改成 `Sheet` 覆蓋層（`App.svelte` 傳 `overlay` 給 `LeftPane`／`RightPane`：不佔寬度、不畫分隔線、不出 Resizer）、`< 600px` `narrow`（對話 `px-3`、藏按鈕文字）、`< 480px` `compact`。只在「使用者沒手動開過」時自動收，寬回來會還原。
+- **浮層不要用 `absolute` 掛在會裁切的容器裡**：底排 chips 的 `.chip-row` 是 `overflow-x-auto`（且 `container-type: inline-size`），`absolute bottom-full` 的面板會被整塊裁掉。`PopoverPanel.svelte` 改走 HTML Popover API（`popover="manual"` ＋ `showPopover()`）丟 top layer，自己用 trigger 的 `getBoundingClientRect()` 算 `top/left`（往上長、上面塞不下改往下、四邊夾在視窗內），並在 `resize` 時重新定位。
+- **空白會話歡迎頁置中**：`messages.length === 0` 時主區是 `flex-1 flex flex-col items-center justify-center`（`PiDesktop` 標題＋4 張快捷卡），寬度同樣吃上面那組 clamp；卡片點下去 `composer.fill()` 填進輸入框（草稿因此搬到 `src/lib/composer.svelte.ts`）。
+- **送出瞬間就要有畫面**：`rpc.send()` 立刻貼上「使用者泡泡＋assistant 佔位」（`ChatItem.pending`／`pendingSince`／`optimistic`／`thinkStartedAt`／`thinkMs`），`MessageList.svelte` 在 `pending` 時畫呼吸點點＋`正在連線並思考中 1.2s`；`message_start` 就地把佔位補正成真的訊息（不重插），思考標題列串流中是 `思考中…`＋spinner、第一個 `text_delta` 才結算成 `已思考 X 秒`。生成期間送出鍵變停止鍵。

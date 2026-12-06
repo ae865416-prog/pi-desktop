@@ -1,6 +1,7 @@
 <script lang="ts">
   import { open } from "@tauri-apps/plugin-dialog";
   import FolderOpen from "@lucide/svelte/icons/folder-open";
+  import PanelLeftClose from "@lucide/svelte/icons/panel-left-close";
   import Pencil from "@lucide/svelte/icons/pencil";
   import Play from "@lucide/svelte/icons/play";
   import RefreshCw from "@lucide/svelte/icons/refresh-cw";
@@ -20,9 +21,15 @@
   } from "$lib/components/ui/dialog/index.js";
   import { gitChanges } from "$lib/gitChanges.svelte.js";
   import { rpc, type PiSession } from "$lib/rpc.svelte.js";
-  import { settings } from "$lib/settings.svelte.js";
+  import { MAX_LEFT_PANE_WIDTH, MIN_LEFT_PANE_WIDTH, settings } from "$lib/settings.svelte.js";
+  import { viewport } from "$lib/viewport.svelte.js";
 
   const workspace = $derived(settings.workspace);
+  /** 左欄外框：拖曳時拿它的左邊界算寬度（靠左 0 起算，但不要假設） */
+  let asideEl = $state<HTMLElement | null>(null);
+
+  /** 窄視窗（< 820px）時外層是 Sheet 抽屜：自己不佔版面寬度，也不畫分隔線 */
+  let { overlay = false }: { overlay?: boolean } = $props();
   let busy = $state(false);
   /** 正在改名的那筆會話（`session.path`）與輸入中的草稿 */
   let renaming = $state<string | null>(null);
@@ -63,6 +70,31 @@
     trustError = null;
     trustOpen = true;
   });
+
+  /**
+   * 拖右邊界調寬（跟右欄同一套手勢）：拖的瞬間先從「流體寬度」接成固定 px，
+   * 不然游標還沒動版面就先跳一下。放開就停，寬度寫進 settings。
+   */
+  function startResize(event: PointerEvent): void {
+    event.preventDefault();
+    const target = event.currentTarget as HTMLElement;
+    const rect = asideEl?.getBoundingClientRect();
+    if (!rect) return;
+    const left = rect.left;
+    target.setPointerCapture(event.pointerId);
+    settings.setLeftPaneWidth(rect.width);
+
+    const move = (e: PointerEvent) => settings.setLeftPaneWidth(e.clientX - left);
+    const up = () => {
+      target.releasePointerCapture?.(event.pointerId);
+      target.removeEventListener("pointermove", move);
+      target.removeEventListener("pointerup", up);
+      target.removeEventListener("pointercancel", up);
+    };
+    target.addEventListener("pointermove", move);
+    target.addEventListener("pointerup", up);
+    target.addEventListener("pointercancel", up);
+  }
 
   async function answerTrust(trusted: boolean | null): Promise<void> {
     const target = settings.workspace ?? undefined;
@@ -203,10 +235,38 @@
 </script>
 
 <aside
-  class="flex min-h-0 w-72 shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground"
+  bind:this={asideEl}
+  class="relative flex min-h-0 flex-col bg-sidebar text-sidebar-foreground {overlay
+    ? 'h-full w-full border-0'
+    : 'shrink-0 border-r border-sidebar-border'}"
+  style:width={overlay ? undefined : settings.leftPaneCssWidth}
 >
-  <div class="flex h-11 shrink-0 items-center px-3 text-sm font-semibold tracking-tight">
+  {#if !overlay}
+  <!-- 右邊界：可拖寬（200–400px，雙擊回到流體寬度），滑過／拖曳時給視覺回饋 -->
+  <div
+    class="absolute inset-y-0 right-0 z-10 w-1 cursor-col-resize transition-colors hover:bg-primary/40 active:bg-primary/60"
+    role="separator"
+    aria-orientation="vertical"
+    aria-valuemin={MIN_LEFT_PANE_WIDTH}
+    aria-valuemax={MAX_LEFT_PANE_WIDTH}
+    aria-valuenow={settings.leftPaneWidth ?? undefined}
+    title="拖曳調整寬度（雙擊回到自動）"
+    tabindex="-1"
+    onpointerdown={startResize}
+    ondblclick={() => settings.resetPaneWidth("left")}
+  ></div>
+  {/if}
+  <div class="flex h-11 shrink-0 items-center gap-2 px-3 text-sm font-semibold tracking-tight">
     Pi desktop
+    <button
+      type="button"
+      class="ml-auto rounded p-1 text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground"
+      title="收合工作區與會話（Ctrl+\）"
+      aria-label="收合左欄"
+      onclick={() => settings.toggleLeftPane(false)}
+    >
+      <PanelLeftClose class="size-3.5" />
+    </button>
   </div>
 
   <div class="min-h-0 flex-1 space-y-2 overflow-y-auto px-2 pb-2">
@@ -386,9 +446,11 @@
       </button>
     </div>
     <div class="truncate text-muted-foreground/60" title={rpc.bin ?? ""}>{rpc.bin ?? "—"}</div>
-    <div class="truncate text-muted-foreground/60" title={rpc.sessionId ?? ""}>
-      session {rpc.sessionId?.slice(0, 8) ?? "—"}
-    </div>
+    {#if !viewport.compact}
+      <div class="truncate text-muted-foreground/60" title={rpc.sessionId ?? ""}>
+        session {rpc.sessionId?.slice(0, 8) ?? "—"}
+      </div>
+    {/if}
   </div>
 
   <!-- 專案信任詢問（ADR-0009：答案進 GUI 自己的 state.json，絕不寫 ~/.pi/agent/trust.json） -->

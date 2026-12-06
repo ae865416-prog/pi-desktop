@@ -24,3 +24,5 @@
 - dev 時 `window.__piDesktop = { rightPane, rpc, settings }`（`src/main.ts`），配 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222` 開 exe，再用 `tmp/cdp.mjs`（`tmp/` 已 ignore）：
   - `node tmp/cdp.mjs '<js 表達式>' out.png` — 在頁面裡執行並可順便截圖
   - 驗收腳本：`scripts/check-models.mjs [level]`、`scripts/check-gate.mjs readonly|confirm|full "<prompt>"`
+- **`.cm-mergeView` 只能吃全域 CSS**：`@codemirror/merge` 自己給 `.cm-mergeView { overflow-y: auto }`，卻同時對裡面的 `.cm-editor` 下 `height: auto !important; overflow-y: visible !important`，高度完全是宿主責任 —— 沒給就是內容往外爆、被外層 `overflow-hidden` 裁掉（症狀：diff 上下左右都捲不動）。而 `EditorView.theme()` 與 `EditorView.baseTheme()` 寫的 `.cm-mergeView` 都會被加成 `.ͼ1 .cm-mergeView`（`.ͼ1` 那顆 class 在 `.cm-editor` 上，`.cm-mergeView` 是它的**父層**）→ 永遠不命中。正解：`src/app.css` 裡的全域 `.cm-mergeView { height: 100% }`。
+- **單欄 diff 的雙欄行號要自己算**：git patch 的 hunk 裡有兩種行號，context 兩個一起 `+1`、`-` 只加舊、`+` 只加新（`src/lib/diff.ts` 的 `parseUnifiedPatch` 直接吐 `rows: UnifiedRow[]`，每列帶 `oldNo`／`newNo`）。不要拿「陣列 index」或「新檔行號」回頭湊舊行號，遇到連續 `-` 一定跳號。CodeMirror 的 `unifiedMergeView` 只有單一 gutter，做不到雙欄，所以單欄改成 `UnifiedDiff.svelte` 純 HTML 渲染；折行對齊靠外層 `items-start`（程式碼折三行時行號仍貼第一行）。

@@ -21,6 +21,16 @@ export type ChatItem = {
   toolArgs?: Record<string, unknown>;
   /** tool 跑完的細節（`tool_execution_end.result.details`，edit 會帶 patch／diff） */
   toolDetails?: ToolDetails;
+  /** 送出當下先插的佔位態：pi 還沒吐任何字，畫面拿它顯示呼吸點點 */
+  pending?: boolean;
+  /** 佔位開始時間（算「已等 1.2s」） */
+  pendingSince?: number;
+  /** 樂觀插的使用者訊息：pi 的 `message_start` 回報後就地補正，不重插 */
+  optimistic?: boolean;
+  /** 思考從第幾毫秒開始（第一個 thinking delta） */
+  thinkStartedAt?: number;
+  /** 思考花多久（思考結束時結算，畫成「已思考 3.2 秒」） */
+  thinkMs?: number;
   images: number;
 };
 
@@ -206,6 +216,16 @@ class RpcStore {
   stats = $state<SessionStats | null>(null);
   /** 這一輪的輸出速度（tok/s）；跑的時候即時算，跑完保留最後一次 */
   tokensPerSecond = $state<number | null>(null);
+  /** 這次開啟 pi 之後，模型實際思考＋吐字的累計時間（ms） */
+  modelMs = $state(0);
+  /** 工具呼叫累計時間（ms） */
+  toolMs = $state(0);
+  /** 首 token 延遲取樣（ms）：送出 → 第一個 delta */
+  ttftSamples = $state<number[]>([]);
+  /** 這次開啟 pi 之後模型實際吐出的 token 數（算平均 TPS） */
+  modelTokens = $state(0);
+  /** 現在有助理訊息在跑的話，它什麼時候開始的 */
+  assistantSince = $state<number | null>(null);
   /** 這個工作區的 pi 會話清單 */
   sessions = $state<PiSession[]>([]);
   sessionsLoading = $state(false);
@@ -235,6 +255,10 @@ class RpcStore {
   #unlisten: UnlistenFn[] = [];
   /** 這一輪剛開始時累積的 output token（算速度用） */
   #outputAtRunStart = 0;
+  /** 首 token 抓過了沒（每則助理訊息只取一次樣） */
+  #ttftCaptured = false;
+  /** 還在跑的工具：callId → 開始時間（`toolMsLive` 要算「已經跑多久」） */
+  #toolStartedAt = new Map<string, number>();
   #seq = 0;
   #requestSeq = 0;
   /** 這次會話已經套過思考強度／模型偏好了嗎 */
@@ -263,13 +287,74 @@ class RpcStore {
     return this.thinkingLevels.length ? this.thinkingLevels : ["off", "low", "medium", "high"];
   }
 
-  /** 快取命中率：cacheRead 佔（input + cacheRead）的比例，對應參考畫面的「緩存命中」 */
+  /** 粗估 token 數：CJK 一字符約 1.6 字/token、英數約 3.8 字/token（分段估算用） */
+  #estimateTokens(text: string): number {
+    if (!text) return 0;
+    let cjk = 0;
+    let other = 0;
+    for (const ch of text) {
+      if (/[\u3000-\u303f\u3400-\u9fff\uf900-\ufaff\uff00-\uff60]/.test(ch)) cjk += 1;
+      else other += 1;
+    }
+    return Math.round(cjk / 1.6 + other / 3.8);
+  }
+
+/** 快取命中率：cacheRead 佔（input + cacheRead）的比例，對應參考畫面的「快取命中」 */
   get cacheHitPercent(): number | null {
     const tokens = this.stats?.tokens;
     if (!tokens) return null;
     const total = tokens.input + tokens.cacheRead;
     if (total <= 0) return null;
     return (tokens.cacheRead / total) * 100;
+  }
+
+  /** 模型用時（含正在跑的那一則） */
+  get modelMsLive(): number {
+    const running = this.assistantSince !== null ? Date.now() - this.assistantSince : 0;
+    return this.modelMs + running;
+  }
+
+  /** 工具用時（含還在跑的） */
+  get toolMsLive(): number {
+    let running = 0;
+    for (const startedAt of this.#toolStartedAt.values()) running += Date.now() - startedAt;
+    return this.toolMs + running;
+  }
+
+  /** 首 token 平均延遲（ms）；沒取過樣就是 null */
+  get ttftAvgMs(): number | null {
+    const samples = this.ttftSamples;
+    if (!samples.length) return null;
+    return samples.reduce((sum, value) => sum + value, 0) / samples.length;
+  }
+
+  /** 平均輸出速度：模型實際吐出的 token ÷ 模型實際跑的秒數 */
+  get avgTps(): number | null {
+    const seconds = this.modelMsLive / 1000;
+    if (seconds <= 0 || this.modelTokens <= 0) return null;
+    return this.modelTokens / seconds;
+  }
+
+  /**
+   * 上下文分段估算：總量用 pi 回報的（精準），
+   * 再按目前畫面上的訊息字數推「對話訊息」占多少，剩下的就是系統提示詞＋工具定義。
+   * RPC 沒有對外給這兩塊的 token 數，所以只能這樣拆，UI 要標「估算」。
+   */
+  get contextBreakdown(): { conversation: number; system: number; total: number } | null {
+    const total = this.contextUsage?.tokens ?? null;
+    if (!total || total <= 0) return null;
+    let tokens = 0;
+    for (const item of this.items) {
+      if (item.role === "tool") {
+        tokens += this.#estimateTokens(item.text ?? "");
+        tokens += this.#estimateTokens(JSON.stringify(item.toolArgs ?? ""));
+        continue;
+      }
+      tokens += this.#estimateTokens(item.text ?? "");
+      tokens += this.#estimateTokens(item.thinking ?? "");
+    }
+    const conversation = Math.min(total, tokens);
+    return { conversation, system: total - conversation, total };
   }
 
   /** 綁定工作區並開一個新的 pi 會話（會先收掉舊的）。`session` 給路徑就是接續舊會話。 */
@@ -564,12 +649,47 @@ class RpcStore {
       return;
     }
     this.error = null;
+    // 樂觀 UI：按下去就先把「你的訊息＋思考中佔位」貼到畫面，不然等 pi 第一個 token 會有空窗
     this.streaming = true;
+    if (this.runStartedAt === null) this.runStartedAt = Date.now();
+    // 模型計時從「使用者按送出」開始算，TTFT 才是使用者真正感受到的那段延遲
+    this.assistantSince = Date.now();
+    this.#ttftCaptured = false;
+    this.#pushUser(text, 0, true);
+    const placeholder = this.#startAssistant(true);
     try {
       await this.request("prompt", { message: text, streamingBehavior: "followUp" });
     } catch (e) {
       this.streaming = false;
+      this.runStartedAt = null;
+      // 這則佔位還沒接到任何回覆 → 收回，不要留一顆永遠轉圈的泡泡
+      this.#dropPlaceholder(placeholder);
       this.error = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  /** 收掉指定的佔位氣泡（送不出去時用；已經有內容的就留著） */
+  #dropPlaceholder(index: number): void {
+    const item = this.items[index];
+    if (!item || !item.pending) return;
+    this.items = [...this.items.slice(0, index), ...this.items.slice(index + 1)];
+  }
+
+  /** 一輪結束（或中止）：所有佔位／思考中的旗子都收一收 */
+  #settleItems(): void {
+    this.#closeAssistantTimer();
+    // 中止時工具不會回 `tool_execution_end`，把還在跑的秒數吃掉
+    for (const [key, startedAt] of this.#toolStartedAt) {
+      this.toolMs += Date.now() - startedAt;
+      this.#toolStartedAt.delete(key);
+    }
+    const now = Date.now();
+    for (const item of this.items) {
+      if (item.role !== "assistant") continue;
+      item.pending = false;
+      if (item.thinkStartedAt !== undefined && item.thinkMs === undefined) {
+        item.thinkMs = Math.max(0, now - item.thinkStartedAt);
+      }
     }
   }
 
@@ -615,6 +735,13 @@ class RpcStore {
     this.contextUsage = null;
     this.sessionId = null;
     this.error = null;
+    // 新會話＝新統計（時間類的東西 pi 不會回報，只能自己歸零重算）
+    this.modelMs = 0;
+    this.toolMs = 0;
+    this.ttftSamples = [];
+    this.modelTokens = 0;
+    this.assistantSince = null;
+    this.#toolStartedAt.clear();
     try {
       await this.request("new_session");
       await this.request("get_state");
@@ -671,6 +798,13 @@ class RpcStore {
     this.#unlisten = [];
   }
 
+  /** 收掉這次的模型計時（含正在跑的那一則） */
+  #closeAssistantTimer(): void {
+    if (this.assistantSince === null) return;
+    this.modelMs += Date.now() - this.assistantSince;
+    this.assistantSince = null;
+  }
+
   #reset(): void {
     this.items = [];
     this.error = null;
@@ -678,6 +812,13 @@ class RpcStore {
     this.contextUsage = null;
     this.stats = null;
     this.tokensPerSecond = null;
+    this.modelMs = 0;
+    this.toolMs = 0;
+    this.ttftSamples = [];
+    this.modelTokens = 0;
+    this.assistantSince = null;
+    this.#ttftCaptured = false;
+    this.#toolStartedAt.clear();
     this.trust = null;
     this.trustCheckedFor = null;
     this.#outputAtRunStart = 0;
@@ -811,7 +952,20 @@ class RpcStore {
     this.step = step;
   }
 
-  #pushUser(text: string, images: number): void {
+  #pushUser(text: string, images: number, optimistic = false): void {
+    // pi 回報的同一則 → 就地補正（`/指令` 展開後的文字以 pi 為準），不要長出第二顆泡泡。
+    // 用最先插入的那顆（FIFO）：串流中又送一則時，pi 也是先回報先送的那則。
+    if (!optimistic) {
+      const same = this.items.findIndex(
+        (item) => item.role === "user" && item.optimistic && item.text === text,
+      );
+      const target = same >= 0 ? same : this.items.findIndex((it) => it.role === "user" && it.optimistic);
+      const hit = this.items[target];
+      if (target >= 0 && hit?.role === "user") {
+        this.items[target] = { ...hit, text, images, optimistic: false };
+        return;
+      }
+    }
     this.turn += 1;
     this.step = 0;
     this.items = [
@@ -822,12 +976,18 @@ class RpcStore {
         text,
         thinking: "",
         streaming: false,
+        optimistic,
         images,
       },
     ];
   }
 
-  #startAssistant(): number {
+  #startAssistant(optimistic = false): number {
+    // 已經有佔位氣泡就沿用它（`message_start` 只補掛資訊，不要再插一顆空的）
+    if (!optimistic) {
+      const placeholder = this.items.findIndex((item) => item.role === "assistant" && item.pending);
+      if (placeholder >= 0) return placeholder;
+    }
     this.step += 1;
     const index = this.items.length;
     this.items = [
@@ -838,6 +998,8 @@ class RpcStore {
         text: "",
         thinking: "",
         streaming: true,
+        pending: optimistic,
+        pendingSince: optimistic ? Date.now() : undefined,
         images: 0,
       },
     ];
@@ -845,7 +1007,8 @@ class RpcStore {
   }
 
   #findStreamingAssistant(): number {
-    for (let i = this.items.length - 1; i >= 0; i--) {
+    // 取**最前面**還在串流的那則：pi 一次只吐一則，後面全新插的佔位不要搶走它的事件
+    for (let i = 0; i < this.items.length; i++) {
       const item = this.items[i];
       if (item.role === "assistant" && item.streaming) return i;
     }
@@ -876,6 +1039,7 @@ class RpcStore {
         for (const item of this.items) {
           if (item.role === "assistant" && item.streaming) item.streaming = false;
         }
+        this.#settleItems();
         void this.request("get_session_stats").catch(() => {});
         break;
       case "message_start":
@@ -994,6 +1158,10 @@ class RpcStore {
       return;
     }
     if (role === "assistant") {
+      if (this.assistantSince === null) {
+        this.assistantSince = Date.now();
+        this.#ttftCaptured = false;
+      }
       this.#startAssistant();
     }
   }
@@ -1002,14 +1170,23 @@ class RpcStore {
     const msg = (message ?? {}) as Record<string, unknown>;
     if (msg.role !== "assistant") return;
     const parsed = blocksToText(msg.content);
+    const usage = toRecord(msg.usage);
+    const output = typeof usage?.output === "number" ? usage.output : 0;
+    if (output > 0) this.modelTokens += output;
+    this.#closeAssistantTimer();
     const index = this.#findStreamingAssistant();
     const target = index >= 0 ? index : this.#startAssistant();
+    const item = this.items[target];
+    const thinkMs =
+      item.thinkStartedAt !== undefined ? Math.max(0, Date.now() - item.thinkStartedAt) : undefined;
     this.items[target] = {
-      ...this.items[target],
+      ...item,
       text: parsed.text,
       thinking: parsed.thinking,
       images: parsed.images,
       streaming: false,
+      pending: false,
+      thinkMs: item.thinkMs ?? thinkMs,
     };
   }
 
@@ -1019,10 +1196,27 @@ class RpcStore {
     const delta = typeof event.delta === "string" ? event.delta : "";
     const index = this.#findStreamingAssistant();
     if (index < 0) return;
-    if (kind === "text_delta" && delta) {
-      this.items[index].text += delta;
-    } else if ((kind === "thinking_delta" || kind === "reasoning_delta") && delta) {
-      this.items[index].thinking += delta;
+    const item = this.items[index];
+    if (!delta) return;
+    // 第一個字到了 → 佔位點點功成身退，同一顆泡泡無縫轉成串流內容
+    item.pending = false;
+    if (!this.#ttftCaptured) {
+      this.#ttftCaptured = true;
+      if (this.assistantSince !== null) {
+        const sample = Date.now() - this.assistantSince;
+        // 只留最近 50 筆，避免長會話把陣列養得很大
+        this.ttftSamples = [...this.ttftSamples.slice(-49), sample];
+      }
+    }
+    if (kind === "text_delta") {
+      // 正式回覆開始吐字就代表思考結束 → 標題列從「思考中…」變成「已思考 X 秒」
+      if (item.thinkStartedAt !== undefined && item.thinkMs === undefined) {
+        item.thinkMs = Math.max(0, Date.now() - item.thinkStartedAt);
+      }
+      item.text += delta;
+    } else if (kind === "thinking_delta" || kind === "reasoning_delta") {
+      if (item.thinkStartedAt === undefined) item.thinkStartedAt = Date.now();
+      item.thinking += delta;
     }
   }
 
@@ -1032,6 +1226,10 @@ class RpcStore {
       (typeof record.toolName === "string" && record.toolName) ||
       (typeof record.name === "string" && record.name) ||
       "tool";
+    this.#toolStartedAt.set(
+      typeof record.toolCallId === "string" ? record.toolCallId : `anon-${this.#seq}`,
+      Date.now(),
+    );
     this.items = [
       ...this.items,
       {
@@ -1051,6 +1249,12 @@ class RpcStore {
 
   #onToolEnd(record: RpcRecord): void {
     const callId = typeof record.toolCallId === "string" ? record.toolCallId : null;
+    // 先把工具耗時結算掉（就算等一下找不到那顆氣泡也一樣）
+    const startedAt = callId ? this.#toolStartedAt.get(callId) : undefined;
+    if (startedAt !== undefined) {
+      this.toolMs += Date.now() - startedAt;
+      this.#toolStartedAt.delete(callId as string);
+    }
     const result = toRecord(record.result);
     const details = toRecord(result?.details);
     for (let i = this.items.length - 1; i >= 0; i--) {

@@ -5,7 +5,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { rightPane } from "$lib/rightPane.svelte.js";
 import { rpc } from "$lib/rpc.svelte.js";
-import { settings } from "$lib/settings.svelte.js";
+import { revealRightPane } from "$lib/viewport.svelte.js";
 
 export type ChangeEntry = {
   /** 相對工作區、`/` 分隔 */
@@ -63,7 +63,7 @@ class GitChangesStore {
   async openDiff(path: string): Promise<void> {
     const workspace = rpc.cwd;
     if (!workspace) return;
-    settings.toggleRightPane(true);
+    revealRightPane();
     try {
       const patch = await invoke<string>("git_diff", { workspace, path });
       if (!patch.trim()) {

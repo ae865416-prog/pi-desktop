@@ -24,6 +24,11 @@ const theme = EditorView.theme(
       lineHeight: "1.55",
       overflow: "auto",
     },
+    // 合併視圖自己就是捲動容器（官方註解：`.cm-mergeView` 要有高度＋overflow 才捲得動）
+    // 兩邊的 `.cm-editor` 高度是 auto（父層 auto），所以內容多高它就多高，
+    // 上下捲動發生在這一層；窄欄的左右捲動另外由各側 `.cm-scroller` 自己處理。
+    // ⚠️ 這段不能寫在上面這顆 theme 裡：`EditorView.theme()` 的 selector 會綁在
+    // `.cm-editor` 上（scoped），而 `.cm-mergeView` 是它的**上層**，永遠對不上。
     ".cm-content": { padding: "0.5rem 0", caretColor: "transparent" },
     ".cm-gutters": {
       backgroundColor: "transparent",
@@ -50,6 +55,13 @@ const theme = EditorView.theme(
   { dark: true },
 );
 
+/**
+ * ⚠️ `.cm-mergeView`（MergeView 的外層容器）跟 `.cm-editor` 無血緣關係，
+ * 它是 editor 的**上層**，所以在 `EditorView.theme()` 或 `baseTheme()` 裡寫
+ * `.cm-mergeView` 都會被消成 `.ͼ1 .cm-mergeView`（`.ͼ1` 在 `.cm-editor` 上）→ 永遠不命中。
+ * 它的高度／overflow 只能在全域 CSS 設定，見 `src/app.css` 的 CodeMirror MergeView 區段。
+ */
+
 const highlight = HighlightStyle.define([
   { tag: tags.keyword, color: "oklch(0.72 0.16 300)" },
   { tag: [tags.string, tags.special(tags.string)], color: "oklch(0.75 0.14 150)" },
@@ -71,7 +83,12 @@ const readOnlyExtensions = [
   theme,
 ];
 
-export type MountedViewer = { destroy(): void };
+export type MountedViewer = {
+  destroy(): void;
+  /** 目前捲到哪（重新掛載時要還原；diff 切換單欄／並排會重掛） */
+  getScrollTop(): number;
+  setScrollTop(top: number): void;
+};
 
 /** 單一檔案的唯讀檢視器（語言依副檔名動態載入）。 */
 export async function mountViewer(
@@ -91,12 +108,19 @@ export async function mountViewer(
     destroy() {
       view.destroy();
     },
+    getScrollTop: () => view.scrollDOM.scrollTop,
+    setScrollTop(top) {
+      view.scrollDOM.scrollTop = top;
+    },
   };
 }
 
 /**
- * 左右並排的 diff（左舊右新），來源是 patch 重建出來的變更區段。
+ * 左右並排的 diff（左舊右新）。來源是 patch 重建出來的變更區段。
+ *
  * 兩邊不換行——換行會讓左右行對不齊，diff 就白看了；窄欄就自己往右捲。
+ * 單欄（unified）不走這裡：那裡要雙欄行號（舊│新），CodeMirror 的 unified 檢視
+ * 只有單一 gutter 做不到，所以由 `components/app/UnifiedDiff.svelte` 自己渲。
  */
 export async function mountMerge(
   parent: HTMLElement,
@@ -106,6 +130,13 @@ export async function mountMerge(
   firstChangedLine?: number,
 ): Promise<MountedViewer> {
   const language = await languageExtension(path);
+  /** 捲到第一個變更處（行號以新檔為準，超出範圍就夾住） */
+  const changeLine = (view: EditorView) => {
+    if (!firstChangedLine || firstChangedLine <= 0) return null;
+    const lineNo = Math.min(firstChangedLine, view.state.doc.lines);
+    return view.state.doc.line(lineNo);
+  };
+
   const merge = new MergeView({
     parent,
     a: { doc: oldText, extensions: [...readOnlyExtensions, ...language] },
@@ -116,17 +147,19 @@ export async function mountMerge(
   });
 
   // 捲到第一個變更處（行號以新檔為準，超出範圍就夾住）
-  if (firstChangedLine && firstChangedLine > 0) {
-    const lineNo = Math.min(firstChangedLine, merge.b.state.doc.lines);
-    const line = merge.b.state.doc.line(lineNo);
-    merge.b.dispatch({
-      effects: EditorView.scrollIntoView(line.from, { y: "center" }),
-    });
+  const changedLine = changeLine(merge.b);
+  if (changedLine) {
+    merge.b.dispatch({ effects: EditorView.scrollIntoView(changedLine.from, { y: "center" }) });
   }
 
   return {
     destroy() {
       merge.destroy();
+    },
+    // 並排模式的捲動容器是 `.cm-mergeView` 本身，不是各側的 scroller
+    getScrollTop: () => merge.dom.scrollTop,
+    setScrollTop(top) {
+      merge.dom.scrollTop = top;
     },
   };
 }

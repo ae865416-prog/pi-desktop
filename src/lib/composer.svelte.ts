@@ -1,0 +1,26 @@
+/**
+ * 輸入框草稿的共用位置。
+ *
+ * 為什麼要搬出元件：空白會話的「快捷建議卡片」（`MessageList.svelte`）按下去要把
+ * 文字塞進 Composer，但那顆 textarea 的草稿原本是元件私有的 `$state`，外面碰不到。
+ * 放這裡兩邊都能綁同一個值，又不用繞事件巴士。
+ */
+
+class ComposerStore {
+  /** 目前草稿（textarea `bind:value` 直接綁這個） */
+  draft = $state("");
+  /** 外部每填一次就 +1：Composer 拿它觸發 textarea 聚焦 */
+  fillTick = $state(0);
+
+  /** 從外面填字（會把游標帶到輸入框） */
+  fill(text: string): void {
+    this.draft = text;
+    this.fillTick += 1;
+  }
+
+  clear(): void {
+    this.draft = "";
+  }
+}
+
+export const composer = new ComposerStore();

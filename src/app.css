@@ -363,3 +363,24 @@
 .markdown strong {
   font-weight: 600;
 }
+
+/* ---- CodeMirror MergeView（右欄 diff）----
+   `@codemirror/merge` 只給 `.cm-mergeView` `overflow-y: auto`，高度留給宿主，
+   而它同時對裡面的 `.cm-editor` 下 `height: auto !important; overflow-y: visible !important`
+   —— 也就是「外層要自己給高度、內容高度內縮給外層捲」。
+   寫在 `EditorView.theme()`／`baseTheme()` 都會被加上 `.ͼ1` 前綴（那顆 class 在 `.cm-editor`
+   上，`.cm-mergeView` 是它的父層 → 永遠對不上），所以放全域 CSS。 */
+.cm-mergeView {
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+}
+
+.cm-mergeView .cm-mergeViewEditors {
+  align-items: flex-start;
+}
+
+.cm-mergeView .cm-mergeViewEditor {
+  min-width: 0;
+}

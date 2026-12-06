@@ -4,11 +4,26 @@
   import CenterPane from "$lib/components/app/CenterPane.svelte";
   import LeftPane from "$lib/components/app/LeftPane.svelte";
   import RightPane from "$lib/components/app/RightPane.svelte";
+  import * as Sheet from "$lib/components/ui/sheet/index.js";
   import { rpc } from "$lib/rpc.svelte.js";
   import { settings } from "$lib/settings.svelte.js";
+  import { viewport } from "$lib/viewport.svelte.js";
 
   // 開程式就先抓模型清單（還沒綁工作區也能挑模型），有工作區就直接接續
   onMount(() => {
+    // 視窗一變窄就把放不下的側欄收起來（斷點與還原邏輯都在 viewport.svelte.ts）
+    const stopViewport = viewport.listen();
+
+    /** Ctrl+\（或 Cmd+\）收合左欄，Ctrl+Shift+\ 收合右欄；有些鍵盤的 shift 會打成 `|` */
+    const onKeydown = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+      if (event.key !== "\\" && event.key !== "|") return;
+      event.preventDefault();
+      if (event.shiftKey) settings.toggleRightPane();
+      else settings.toggleLeftPane();
+    };
+    window.addEventListener("keydown", onKeydown);
+
     void rpc.loadModels();
     void (async () => {
       // 命令列 `--workspace`／`PI_DESKTOP_OPEN_DIR` 優先於上次記住的工作區
@@ -19,14 +34,43 @@
       if (cwd) await rpc.loadTrust(cwd).catch(() => {});
       if (cwd && !rpc.running) await rpc.start(cwd).catch(() => {});
     })();
+
+    return () => {
+      stopViewport();
+      window.removeEventListener("keydown", onKeydown);
+    };
   });
 </script>
 
 <div class="flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground">
   <div class="flex min-h-0 flex-1">
-    <LeftPane />
+    {#if viewport.overlayPanes}
+      <!-- 窄視窗（< 820px）：兩側欄改成 Sheet 覆蓋層，不再擠壓中間對話區 -->
+      <Sheet.Root bind:open={settings.leftPaneOpen}>
+        <Sheet.Content
+          side="left"
+          showCloseButton={false}
+          class="w-[min(88vw,340px)] gap-0 border-0 bg-sidebar p-0"
+        >
+          <Sheet.Title class="sr-only">工作區與會話</Sheet.Title>
+          <LeftPane overlay />
+        </Sheet.Content>
+      </Sheet.Root>
+      <Sheet.Root bind:open={settings.rightPaneOpen}>
+        <Sheet.Content
+          side="right"
+          showCloseButton={false}
+          class="w-[min(92vw,440px)] gap-0 border-0 bg-card p-0"
+        >
+          <Sheet.Title class="sr-only">狀態與預覽</Sheet.Title>
+          <RightPane overlay />
+        </Sheet.Content>
+      </Sheet.Root>
+    {:else if settings.leftPaneOpen}
+      <LeftPane />
+    {/if}
     <CenterPane />
-    {#if settings.rightPaneOpen}
+    {#if !viewport.overlayPanes && settings.rightPaneOpen}
       <RightPane />
     {/if}
   </div>
