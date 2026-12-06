@@ -237,7 +237,7 @@
       model: rpc.modelMsLive,
       tool: rpc.toolMsLive,
       ttft: rpc.ttftAvgMs,
-      tps: rpc.avgTps ?? rpc.tokensPerSecond,
+      tps: rpc.tokensPerSecond,
     };
   });
 
@@ -662,10 +662,16 @@
         <div class="space-y-1 p-2">
           <div class="mb-1.5 font-medium text-foreground">輸出速度</div>
           {@render statRow("這一輪", formatSpeed(rpc.tokensPerSecond))}
-          {@render statRow("已跑", rpc.runStartedAt === null ? elapsedLabel || "—" : elapsedLabel)}
-          {@render statRow("累計輸出", formatTokens(rpc.stats?.tokens.output))}
+          {@render statRow("生成耗時（不含等待首字）", formatTtft(rpc.generationSeconds * 1000))}
+          {@render statRow(
+            rpc.runOutputTokens === null ? "這一輪輸出（估算）" : "這一輪輸出（pi 回報）",
+            formatTokens(rpc.runOutputCount),
+          )}
+          {@render statRow("整個會話輸出", formatTokens(rpc.stats?.tokens.output))}
+          {@render statRow("已跑", elapsedLabel || "—")}
           <div class="border-t border-border/60 pt-1.5 text-[10px] leading-relaxed text-muted-foreground">
-            跑的時候每 0.4 秒更新一次
+            速度從第一個字抵達才起算（不把等待首字算進去），串流中每 0.2 秒更新；拿到 pi 回報的真實 token 就立刻校正，有
+            llama.cpp 的 timings 就直接用它的數字。
           </div>
         </div>
       </PopoverPanel>

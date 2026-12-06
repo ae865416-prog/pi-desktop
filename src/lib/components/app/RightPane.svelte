@@ -11,6 +11,7 @@
   import UnifiedDiff from "$lib/components/app/UnifiedDiff.svelte";
   import { gitChanges } from "$lib/gitChanges.svelte.js";
   import { rightPane, SPLIT_DIFF_MIN_WIDTH, type PreviewPage } from "$lib/rightPane.svelte.js";
+  import { rpc } from "$lib/rpc.svelte.js";
   import { MAX_RIGHT_PANE_WIDTH, MIN_RIGHT_PANE_WIDTH, settings } from "$lib/settings.svelte.js";
 
   /** CodeMirror 掛載點：內容一變就把舊實例收掉重掛（唯讀，不用同步狀態） */
@@ -106,6 +107,18 @@
       ? rightPane.diff.sides.rows
       : null,
   );
+
+  /**
+   * 「更變」分頁開著就每 4 秒自己重抓：agent 改完檔不用使用者手動按重新整理，
+   * 也不會因為忘了刷新而看起來像「清單壞掉」。
+   */
+  $effect(() => {
+    if (rightPane.tab !== "changes") return;
+    void rpc.cwd;
+    void gitChanges.refresh();
+    const timer = setInterval(() => void gitChanges.refresh(), 4000);
+    return () => clearInterval(timer);
+  });
 
   $effect(() => {
     const element = host;
@@ -463,8 +476,15 @@
 
   <div bind:this={contentBox} class="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
     {#if rightPane.tab === "changes"}
-      {#if gitChanges.notRepo}
-        <div class="p-3 text-xs text-muted-foreground">不是 git 工作區 沒有變更可看</div>
+      {#if gitChanges.noWorkspace}
+        <div class="p-3 text-xs text-muted-foreground">還沒綁定工作區 先選一個資料夾</div>
+      {:else if gitChanges.notRepo}
+        <div class="p-3 text-xs break-words text-muted-foreground">
+          不是 git 工作區 沒有變更可看
+          {#if gitChanges.workspace}
+            <span class="mt-1 block font-mono text-[10px] opacity-60">{gitChanges.workspace}</span>
+          {/if}
+        </div>
       {:else if gitChanges.error}
         <div class="p-3 text-xs break-words text-destructive">{gitChanges.error}</div>
       {:else if gitChanges.count === 0}

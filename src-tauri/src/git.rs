@@ -29,7 +29,13 @@ pub struct ChangeEntry {
 
 fn run_git(workspace: &Path, args: &[&str]) -> Result<String, String> {
     let mut cmd = Command::new("git");
-    cmd.arg("--no-optional-locks").arg("-C").arg(workspace);
+    cmd.arg("--no-optional-locks")
+        // 只讀操作：不要因為「資料夾 owner 不是目前使用者」被 safe.directory 擋住而
+        // 讓整個變更清單變空（這種情況 git 會回 dubious ownership）
+        .arg("-c")
+        .arg("safe.directory=*")
+        .arg("-C")
+        .arg(workspace);
     cmd.args(args);
     cmd.stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -55,10 +61,22 @@ fn run_git(workspace: &Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-fn is_repo(workspace: &Path) -> bool {
-    run_git(workspace, &["rev-parse", "--is-inside-work-tree"])
-        .map(|out| out.trim() == "true")
-        .unwrap_or(false)
+/// 是不是 git 工作區。
+///
+/// 「不是 repo」回 `Ok(false)`；git 自己跑不起來（沒裝、路徑怪）回 `Err`，
+/// 讓前端看到真正的原因 —— 不要默默回空清單假裝乾淨。
+fn is_repo(workspace: &Path) -> Result<bool, String> {
+    match run_git(workspace, &["rev-parse", "--is-inside-work-tree"]) {
+        Ok(out) => Ok(out.trim() == "true"),
+        Err(err) => {
+            let lower = err.to_lowercase();
+            if lower.contains("not a git repository") || lower.contains("not a git repo") {
+                Ok(false)
+            } else {
+                Err(err)
+            }
+        }
+    }
 }
 
 /// 工作區目前的變更清單（`git status --porcelain -uall`）。
@@ -68,7 +86,7 @@ pub fn git_changes(workspace: String) -> Result<Vec<ChangeEntry>, String> {
     if !root.is_dir() {
         return Err(format!("工作區不是資料夾：{workspace}"));
     }
-    if !is_repo(root) {
+    if !is_repo(root)? {
         return Err(NOT_A_REPO.to_string());
     }
     let out = run_git(root, &["status", "--porcelain=v1", "-uall", "--no-renames"])?;
@@ -100,7 +118,7 @@ pub fn git_diff(workspace: String, path: String) -> Result<String, String> {
     if !root.is_dir() {
         return Err(format!("工作區不是資料夾：{workspace}"));
     }
-    if !is_repo(root) {
+    if !is_repo(root)? {
         return Err(NOT_A_REPO.to_string());
     }
     // 先過工作區閘門（擋 `..` / 絕對路徑逃逸），再轉回相對路徑給 git

@@ -214,8 +214,20 @@ class RpcStore {
   contextUsage = $state<ContextUsage | null>(null);
   /** token 明細／工具次數／成本（`get_session_stats`） */
   stats = $state<SessionStats | null>(null);
-  /** 這一輪的輸出速度（tok/s）；跑的時候即時算，跑完保留最後一次 */
-  tokensPerSecond = $state<number | null>(null);
+  /** 這一輪的輸出速度（tok/s）；後端有自報就用它的，結束後用真實 token 定住 */
+  runFirstTokenAt = $state<number | null>(null);
+  /** 這一輪生成結束的時間（有值就代表速度不再跳了） */
+  runEndedAt = $state<number | null>(null);
+  /** 串流中累積的中文／全形字元數（估算 token 用） */
+  runCjkChars = $state(0);
+  /** 串流中累積的其他字元數（英文、程式碼；估算 token 用） */
+  runOtherChars = $state(0);
+  /** 這一輪 pi 回報的真實輸出 token（null = 還沒拿到，先用字元估算） */
+  runOutputTokens = $state<number | null>(null);
+  /** 後端（llama.cpp）自己報的每秒預測速度，有就直接用 */
+  runPredictedPerSecond = $state<number | null>(null);
+  /** 生成時鐘：串流中每 200ms 走一次，速度／秒數才會跟著跳 */
+  generationNow = $state(Date.now());
   /** 這次開啟 pi 之後，模型實際思考＋吐字的累計時間（ms） */
   modelMs = $state(0);
   /** 工具呼叫累計時間（ms） */
@@ -266,6 +278,43 @@ class RpcStore {
   #modelApplied = false;
   /** 串流中定期問一次上下文用量（只在 agent 跑的時候開） */
   #usageTimer: ReturnType<typeof setInterval> | null = null;
+  /** 生成時鐘（200ms）；串流結束就關掉，別讓它一直跑 */
+  #generationTimer: ReturnType<typeof setInterval> | null = null;
+
+  /**
+   * 這一輪生成花幾秒：**從第一個 token 抵達起算**，不含模型預填充／TTFT。
+   * 起點之前那段是「等首字」，算進速度只會讓數字虛高。
+   */
+  get generationSeconds(): number {
+    if (this.runFirstTokenAt === null) return 0;
+    // 讀 generationNow 是為了讓 Svelte 每次脈街都重算，真正用哪個時間點取較新的
+    const end = this.runEndedAt ?? Math.max(this.generationNow, Date.now());
+    return Math.max((end - this.runFirstTokenAt) / 1000, 0.1);
+  }
+
+  /** 串流中的字元估算：中文全形約 1.8 字/token，其他約 4 字/token */
+  get runEstimatedTokens(): number {
+    return this.runCjkChars / 1.8 + this.runOtherChars / 4;
+  }
+
+  /** 這一輪吐了多少 token：拿到 pi 的真實值就用真的，還沒拿到就先估算 */
+  get runOutputCount(): number {
+    return this.runOutputTokens ?? this.runEstimatedTokens;
+  }
+
+  /**
+   * 這一輪的輸出速度（tok/s）。優先序：
+   * 1. 後端自報 `timings.predicted_per_second`（llama.cpp 原生欄位）
+   * 2. pi 回報的真實 `usage.output` ÷ 生成秒數（收到 `message_end`／統計後才定住）
+   * 3. 串流中字元估算 ÷ 生成秒數（0.2 秒跟一次）
+   */
+  get tokensPerSecond(): number | null {
+    if (this.runPredictedPerSecond !== null) return this.runPredictedPerSecond;
+    if (this.runFirstTokenAt === null) return null;
+    const tokens = this.runOutputCount;
+    if (!(tokens > 0)) return null;
+    return tokens / this.generationSeconds;
+  }
 
   /** 目前模型在清單裡的那筆（拿 thinkingLevelMap 用） */
   get currentModelInfo(): ModelInfo | null {
@@ -805,13 +854,65 @@ class RpcStore {
     this.assistantSince = null;
   }
 
+  /** 把這一輪的輸出計數歸零（新一輪開始、或換會話時） */
+  #resetRunMeter(): void {
+    this.runFirstTokenAt = null;
+    this.runEndedAt = null;
+    this.runCjkChars = 0;
+    this.runOtherChars = 0;
+    this.runOutputTokens = null;
+    this.runPredictedPerSecond = null;
+    this.generationNow = Date.now();
+    this.#stopGenerationClock();
+  }
+
+  /** 生成時鐘：串流期間每 200ms 走一次，速度／秒數才跟得上（沒人走 Svelte 不會重算） */
+  #startGenerationClock(): void {
+    if (this.#generationTimer !== null) return;
+    this.generationNow = Date.now();
+    this.#generationTimer = setInterval(() => {
+      this.generationNow = Date.now();
+    }, 200);
+  }
+
+  #stopGenerationClock(): void {
+    if (this.#generationTimer === null) return;
+    clearInterval(this.#generationTimer);
+    this.#generationTimer = null;
+  }
+
+  /** 串流片段進來：記第一個字抵達的時間（TTFT 之後才開算生成速度）＋累積字元 */
+  #meterDelta(delta: string): void {
+    if (this.runEndedAt !== null) {
+      // 已經結算了又有字進來（重試、或工具回來後接續吐）→ 重新開算
+      this.runEndedAt = null;
+      this.runFirstTokenAt = null;
+      this.runOutputTokens = null;
+    }
+    if (this.runFirstTokenAt === null) {
+      this.runFirstTokenAt = Date.now();
+      this.#startGenerationClock();
+    }
+    // 中文／全形字元大約 1.8 字一個 token，其他（英文、程式碼）大約 4 字
+    const cjk = delta.match(/[\u2E80-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF\u3000-\u303F]/g);
+    const cjkCount = cjk ? cjk.length : 0;
+    this.runCjkChars += cjkCount;
+    this.runOtherChars += delta.length - cjkCount;
+  }
+
+  /** 這一輪結束：停時鐘、把真實 token 定下來（沒真實值就保留估算） */
+  #settleRunMeter(): void {
+    if (this.runFirstTokenAt !== null) this.runEndedAt = Date.now();
+    this.#stopGenerationClock();
+  }
+
   #reset(): void {
     this.items = [];
     this.error = null;
     this.stderr = [];
     this.contextUsage = null;
     this.stats = null;
-    this.tokensPerSecond = null;
+    this.#resetRunMeter();
     this.modelMs = 0;
     this.toolMs = 0;
     this.ttftSamples = [];
@@ -1027,10 +1128,13 @@ class RpcStore {
           this.runStartedAt = Date.now();
           this.#outputAtRunStart = this.stats?.tokens.output ?? 0;
         }
+        this.#resetRunMeter();
+        this.#startGenerationClock();
         this.#startUsageTicker();
         break;
       case "agent_settled":
         this.streaming = false;
+        this.#settleRunMeter();
         if (this.runStartedAt !== null) {
           this.lastRunMs = Date.now() - this.runStartedAt;
           this.runStartedAt = null;
@@ -1139,11 +1243,11 @@ class RpcStore {
         },
         cost: typeof data.cost === "number" ? data.cost : null,
       };
-      // 跑的時候順便算這一輪的輸出速度（output 的增量 / 已經跑多久）
-      if (this.runStartedAt !== null) {
-        const seconds = (Date.now() - this.runStartedAt) / 1000;
-        const delta = this.stats.tokens.output - this.#outputAtRunStart;
-        if (seconds > 0.4 && delta > 0) this.tokensPerSecond = delta / seconds;
+      // 真實輸出 token：pi 累計的 output 減掉這一輪開始前的基準 ＝ 這一輪真的吐出多少
+      // （串流中拿到就先用它，比字元估算準；結束後這就是最終數字）
+      if (this.runFirstTokenAt !== null) {
+        const runDelta = this.stats.tokens.output - this.#outputAtRunStart;
+        if (runDelta > 0) this.runOutputTokens = Math.max(this.runOutputTokens ?? 0, runDelta);
       }
     }
   }
@@ -1172,6 +1276,20 @@ class RpcStore {
     const parsed = blocksToText(msg.content);
     const usage = toRecord(msg.usage);
     const output = typeof usage?.output === "number" ? usage.output : 0;
+    // 真實輸出 token：一轪可能有好幾則助理訊息（工具呼叫之間），所以要累加
+    if (output > 0) this.runOutputTokens = (this.runOutputTokens ?? 0) + output;
+    // llama.cpp 原生欄位：有就直接用它的每秒預測速度（比我們自己除更準）
+    const timings =
+      toRecord(usage?.timings) ??
+      toRecord(msg.timings) ??
+      toRecord(usage?.timing);
+    const predicted =
+      typeof timings?.predicted_per_second === "number"
+        ? timings.predicted_per_second
+        : typeof timings?.predictedPerSecond === "number"
+          ? timings.predictedPerSecond
+          : null;
+    if (predicted !== null && predicted > 0) this.runPredictedPerSecond = predicted;
     if (output > 0) this.modelTokens += output;
     this.#closeAssistantTimer();
     const index = this.#findStreamingAssistant();
@@ -1198,6 +1316,8 @@ class RpcStore {
     if (index < 0) return;
     const item = this.items[index];
     if (!delta) return;
+    // 速度計量：第一個字一到就開算（TTFT 不納入），思考鏈也算產出
+    this.#meterDelta(delta);
     // 第一個字到了 → 佔位點點功成身退，同一顆泡泡無縫轉成串流內容
     item.pending = false;
     if (!this.#ttftCaptured) {

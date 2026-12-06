@@ -14,11 +14,17 @@ if (import.meta.env.DEV) {
     import("$lib/rightPane.svelte.js"),
     import("$lib/rpc.svelte.js"),
     import("$lib/settings.svelte.js"),
-  ]).then(([rightPane, rpc, settings]) => {
+    import("$lib/gitChanges.svelte.js"),
+    import("$lib/composer.svelte.js"),
+    import("$lib/viewport.svelte.js"),
+  ]).then(([rightPane, rpc, settings, gitChanges, composer, viewport]) => {
     (window as unknown as Record<string, unknown>).__piDesktop = {
       rightPane: rightPane.rightPane,
       rpc: rpc.rpc,
       settings: settings.settings,
+      gitChanges: gitChanges.gitChanges,
+      composer: composer.composer,
+      viewport: viewport.viewport,
     };
   });
 }

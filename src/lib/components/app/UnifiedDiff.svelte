@@ -64,7 +64,8 @@
   };
 
   const marker: Record<UnifiedRow["kind"], string> = {
-    context: " ",
+    // 不換行的空白用 nbsp，不然 HTML 會把它吃掉、欄位看起來像沒對齊
+    context: "\u00a0",
     add: "+",
     remove: "-",
     gap: "",
@@ -88,23 +89,27 @@
         <span class="h-px flex-1 bg-border"></span>
       </div>
     {:else}
-      <!-- items-start：折行時行號貼齊該段程式碼的第一行 -->
+      <!--
+        四個欄位固定順序：舊行號│新行號│符號│程式碼。
+        欄寬用 `w-10 pr-2` 自己撐（不靠 gap），`+`／`-` 才會全部落在同一條垂直線上；
+        `items-start` 讓長行折成多行時，行號與符號都貼齊該段程式碼的**第一行**。
+      -->
       <div
-        class="flex items-start gap-1.5 px-2 {rowTone[row.kind]}"
+        class="flex items-start px-2 {rowTone[row.kind]}"
         data-new={row.newNo ?? undefined}
       >
         <span
-          class="w-9 shrink-0 text-right tabular-nums select-none {gutterTone[row.kind]}"
+          class="w-10 shrink-0 pr-2 text-right tabular-nums select-none {gutterTone[row.kind]}"
           >{row.oldNo ?? ""}</span
         >
         <span
-          class="w-9 shrink-0 text-right tabular-nums select-none {gutterTone[row.kind]}"
+          class="w-10 shrink-0 pr-2 text-right tabular-nums select-none {gutterTone[row.kind]}"
           >{row.newNo ?? ""}</span
         >
-        <span class="w-2 shrink-0 text-center select-none {gutterTone[row.kind]}"
+        <span class="w-5 shrink-0 text-center select-none {gutterTone[row.kind]}"
           >{marker[row.kind]}</span
         >
-        <span class="min-w-0 flex-1 whitespace-pre-wrap break-all">{row.text || " "}</span>
+        <span class="min-w-0 flex-1 whitespace-pre-wrap break-all">{row.text || "\u00a0"}</span>
       </div>
     {/if}
   {/each}
