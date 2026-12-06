@@ -3,7 +3,7 @@
   import Check from "@lucide/svelte/icons/check";
   import ChevronUp from "@lucide/svelte/icons/chevron-up";
   import Search from "@lucide/svelte/icons/search";
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { Button } from "$lib/components/ui/button/index.js";
   import * as Select from "$lib/components/ui/select/index.js";
   import PopoverPanel from "$lib/components/app/PopoverPanel.svelte";
@@ -19,6 +19,8 @@
   let draft = $state("");
   let pendingText = $state("");
   let textarea = $state<HTMLTextAreaElement | null>(null);
+  /** 整個對話框的外框（拿它算「除了輸入區以外還佔多少」） */
+  let composerRoot = $state<HTMLDivElement | null>(null);
   /** 斜線指令選單選到第幾筆 */
   let menuIndex = $state(0);
 
@@ -222,11 +224,39 @@
   // 模型清單是 App.svelte 開場就抓的；這裡只是保險（例如熱更新後 store 被重建）
   onMount(() => {
     if (!rpc.models.length) void rpc.loadModels();
+    // 視窗變高變矮，可用高度也跟著變
+    window.addEventListener("resize", fitTextarea);
+    return () => window.removeEventListener("resize", fitTextarea);
+  });
+
+  /**
+   * 輸入框跟著內容長高（參考畫面：打長文時整個對話框往上推，訊息區讓位）。
+   * 上限是中間那一欄的一半高，再多就自己出捲軸。
+   */
+  function fitTextarea(): void {
+    const el = textarea;
+    if (!el) return;
+    // 先歸零才量得到真實內容高度（不歸零只會越長越高）
+    el.style.height = "auto";
+    const chrome = composerRoot ? composerRoot.clientHeight - el.offsetHeight : 0;
+    // 可用高度取「中間那一欄」的高度（不是外框的父節點，那只是 p-3 的 wrapper）
+    const pane = composerRoot?.closest("main")?.clientHeight ?? window.innerHeight;
+    const max = Math.max(72, pane * 0.5 - chrome);
+    el.style.height = `${Math.min(el.scrollHeight, max)}px`;
+  }
+
+  // 內容一變就重算：draft 是 bind:value 綁的 $state，這裡讀它就會被追蹤
+  $effect(() => {
+    void draft;
+    void tick().then(fitTextarea);
   });
 </script>
 
 <div class="shrink-0 p-3">
-  <div class="rounded-2xl bg-muted/50 p-2.5 transition-colors focus-within:bg-muted/70">
+  <div
+    bind:this={composerRoot}
+    class="rounded-2xl bg-muted/50 p-2.5 transition-colors focus-within:bg-muted/70"
+  >
     {#if rpc.pending}
       <div class="mb-2 rounded-md border border-primary/40 bg-primary/5 p-2 text-xs">
         <div class="font-medium whitespace-pre-wrap">{rpc.pending.title}</div>
@@ -275,7 +305,7 @@
       bind:value={draft}
       onkeydown={onKeydown}
       rows="2"
-      class="selectable w-full resize-none bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+      class="selectable block max-h-[50vh] w-full resize-none overflow-y-auto bg-transparent text-sm outline-none placeholder:text-muted-foreground"
       placeholder={rpc.running ? "輸入訊息，Enter 送出，Shift+Enter 換行；/ 開指令選單" : "先在左欄選工作區（選完會自動開會話）"}
       disabled={!rpc.running}
     ></textarea>
