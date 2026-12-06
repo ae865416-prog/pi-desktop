@@ -476,37 +476,58 @@
 
   <div bind:this={contentBox} class="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
     {#if rightPane.tab === "changes"}
+      {@const rows = gitChanges.merged}
+      <!-- 先把「為什麼可能不完整」講清楚，但本會話改過的檔一律照列（git 沒東西時 patch 自己算） -->
       {#if gitChanges.noWorkspace}
         <div class="p-3 text-xs text-muted-foreground">還沒綁定工作區 先選一個資料夾</div>
-      {:else if gitChanges.notRepo}
-        <div class="p-3 text-xs break-words text-muted-foreground">
-          不是 git 工作區 沒有變更可看
-          {#if gitChanges.workspace}
-            <span class="mt-1 block font-mono text-[10px] opacity-60">{gitChanges.workspace}</span>
-          {/if}
-        </div>
-      {:else if gitChanges.error}
-        <div class="p-3 text-xs break-words text-destructive">{gitChanges.error}</div>
-      {:else if gitChanges.count === 0}
-        <div class="p-3 text-xs text-muted-foreground">
-          {gitChanges.loading ? "讀取中…" : "乾淨 沒有變更"}
-        </div>
       {:else}
-        <div class="absolute inset-0 space-y-0.5 overflow-y-auto p-1.5 text-xs">
-          {#each gitChanges.entries as entry (entry.path)}
-            <button
-              type="button"
-              class="flex w-full items-baseline gap-2 rounded px-1.5 py-1 text-left transition-colors hover:bg-muted"
-              title={`${entry.path}${entry.staged ? "（已 staged）" : ""}`}
-              onclick={() => void gitChanges.openDiff(entry.path)}
-            >
-              <span class="w-6 shrink-0 font-mono text-[10px] {codeTone(entry.code)}">
-                {entry.code}
-              </span>
-              <span class="truncate">{entry.path}</span>
-            </button>
-          {/each}
-        </div>
+        {#if gitChanges.error}
+          <div
+            class="absolute inset-x-0 top-0 z-10 border-b border-border bg-card/95 p-2 text-[10px] leading-relaxed break-words text-destructive"
+          >
+            git 讀不到變更（下列是本會話改過的檔）：{gitChanges.error}
+          </div>
+        {:else if gitChanges.notRepo}
+          <div
+            class="absolute inset-x-0 top-0 z-10 border-b border-border bg-card/95 p-2 text-[10px] leading-relaxed text-muted-foreground"
+          >
+            不是 git 工作區，只列本會話改過的檔{gitChanges.workspace
+              ? `（${gitChanges.workspace}）`
+              : ""}
+          </div>
+        {/if}
+        {#if rows.length === 0}
+          <div class="p-3 text-xs text-muted-foreground">
+            {gitChanges.loading ? "讀取中…" : "乾淨 沒有變更"}
+            {#if gitChanges.workspace}
+              <span class="mt-1 block font-mono text-[10px] opacity-60">{gitChanges.workspace}</span>
+            {/if}
+          </div>
+        {:else}
+          <div
+            class="absolute inset-0 space-y-0.5 overflow-y-auto p-1.5 text-xs {gitChanges.error ||
+            gitChanges.notRepo
+              ? 'pt-9'
+              : ''}"
+          >
+            {#each rows as entry (entry.path)}
+              <button
+                type="button"
+                class="flex w-full items-baseline gap-2 rounded px-1.5 py-1 text-left transition-colors hover:bg-muted"
+                title={`${entry.path}${entry.staged ? "（已 staged）" : ""}${entry.sessionOnly ? "（本會話改的，git 已經乾淨）" : ""}`}
+                onclick={() => void gitChanges.openDiff(entry.path, entry.patch)}
+              >
+                <span class="w-6 shrink-0 font-mono text-[10px] {codeTone(entry.code)}">
+                  {entry.code}
+                </span>
+                <span class="truncate">{entry.path}</span>
+                {#if entry.sessionOnly}
+                  <span class="ml-auto shrink-0 text-[10px] text-muted-foreground/70">本會話</span>
+                {/if}
+              </button>
+            {/each}
+          </div>
+        {/if}
       {/if}
     {:else if rightPane.tab === "browser"}
       {#if rightPane.previewLoading}
