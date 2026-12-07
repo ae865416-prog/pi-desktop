@@ -11,6 +11,7 @@
   - 右鍵 `onselect`→`onSelect`（bits-ui 小駝峰，寫錯完全靜默）；會話內刪檔不再 `os error 2`。
   - `PaneLauncher` 拔掉獨立 `Diff` 卡；「文件」升級成**工作區檔案總管**；右鍵抽成共用 `FileContextMenu.svelte` 套到四處清單。
   - `Command list_workspace_tree not found` ＝ exe 比前端舊（重編即好）；`Not allowed to open path` ＝ capability 只給權限沒給 scope（已補 `**`）。
+- **中欄標題列接上會話標題**：`CenterPane.svelte` 的 `sessionTitle` 拿 `rpc.sessionFile`（pi 在 `agent_start` 回報的那顆檔）去 `rpc.sessions` 對，不用 `sessionPath`（`/new` 之後它還指著舊檔）。長標題靠 `min-w-0 flex-1 truncate` 收、右邊「待命」徽章 `shrink-0`＋`whitespace-nowrap`，不然會各自搶寬度把「待命」壓成直排兩行。
 - 右欄分頁 `kind`：`file`（檔案總管＋唯讀檢視）／`diff`／`browser`／`ops`（變更）／`git`，上限 8 頁，狀態存 `settings.rightPaneTabs`；`file` 分頁點檔走 `rightPane.openFileInTab(id, path)`（不會多開頁）。
 - **「右側視窗點展開就整個消失」＝ dev server 卡住，不是程式碼**：vite 把 `RightPane.svelte` 編成空元件（947 bytes），畫面整欄空白、console 零錯誤。病因是檔案寫入時 watcher 沒收到變更，對那個檔 `touch` 一下就重編好了（現在 curl 回 102KB）。診斷法見 `docs/PITFALLS.md`：先 curl 那個模組看大小。實機這邊 `pi-desktop.exe` 還在跑（PID 1208，連著 dev server）—— 它會靠 HMR 接到修好的模組，沒有的話把視窗重載／重開一次。
 - **外部檔案（工作區外）唯讀預覽已完成並已 push**：`/c/Users/…` 這種 Git Bash 路徑自動轉 `C:\Users\…`（`files.rs::normalize_input`／`workspacePath.ts::toWindowsPath`），解掉 `os error 3`；讀檔走 `read_external_file`＋`ExternalAllowlist`（只放本輪 `operations.all` 碰過、還真的存在的路徑）；`FileSlice` 新增 `external`，路徑列與「最近的檔案」列項都標「外部」徽章，外部檔不畫目錄樹；右鍵的複製完整路徑／檔案總管顯示／預設程式開啟都查 `externals.resolve()`。
@@ -19,7 +20,7 @@
 
 1. **實機看這兩格**：跑一輪後點「上下文」，看系統提示詞／工具定義／對話三格是不是合理（總量不變、系統提示詞約 3～4k、工具定義約 9～10k、對話是差額），順便確認速度不會再跳好幾萬。
 2. **外部檔案實機驗（exe 已重編）**：`read_external_file`／`register_external_paths` 原本不在二進位裡（exe 21:19、源碼 21:42）才會噴 `Command read_external_file not found`、右鍵又說檔沒登記。現在重編完 → 開 `node_modules`／全域套件的檔、`/c/…` 路徑的檔看能不能直接開，右鍵五動作跟「外部」徽章一起驗（右鍵落空會自己補登記一次）。
-3. **實機走一輪**：檔案樹長不長得出來、過濾器打字即時篩、點檔右邊開預覽、窄欄收合鈕；四處清單（目錄樹／變更／Git commit 檔案／啟動頁最近檔案）右鍵五個動作；`Shift`＋右鍵退預設選單；「用預設應用程式開啟」。
+3. **實機走一輪（已走一半）**：已驗 → 檔案樹 285 筆長得出來、過濾框、點檔開唯讀預覽（`54 行 · 1.5 KB`）、右鍵五動作（引用到對話框／在檔案總管中顯示／用預設應用程式開啟／複製相對路徑／複製完整路徑）、狀態列三顆 chip（`9.4%` 上下文、`12 輪 · 11 步`、`36.1M · 98%` 累計＋快取命中）。還沒驗：右欄 `diff`／`ops`／`git` 分頁、`Shift`＋右鍵退預設選單、「用預設應用程式開啟」真的叫得動、批次審批卡。
 4. **刪檔情境還沒實機看**：「改既有檔後刪掉」該冒紅 `D`、點下去全紅 diff；「新建後刪掉」該完全不見。
 
 ### 技術債（照順序）

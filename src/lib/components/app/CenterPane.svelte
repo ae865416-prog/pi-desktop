@@ -6,6 +6,18 @@
   import { rpc } from "$lib/rpc.svelte.js";
   import { settings } from "$lib/settings.svelte.js";
   import { viewport } from "$lib/viewport.svelte.js";
+
+  /**
+   * 標題列要顯示什麼：接續舊會話就秀那顆會話的標題，新開的就維持「新會話」。
+   *
+   * 用 `rpc.sessionFile`（pi 自己在 `agent_start` 回報的那顆檔）而不是 `sessionPath`：
+   * `/new` 之後 `sessionPath` 還指著舊檔，拿它對清單會把舊標題留在上面。
+   */
+  const sessionTitle = $derived.by(() => {
+    const path = rpc.sessionFile;
+    if (!path) return null;
+    return rpc.sessions.find((session) => session.path === path)?.title?.trim() || null;
+  });
 </script>
 
 <main class="flex min-h-0 min-w-0 flex-1 flex-col bg-sidebar">
@@ -21,8 +33,8 @@
     >
       <PanelLeft class="size-4" />
     </button>
-    <span class="truncate text-sm font-medium">新會話</span>
-    <span class="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
+    <span class="min-w-0 flex-1 truncate text-sm font-medium">{sessionTitle ?? "新會話"}</span>
+    <span class="ml-auto flex shrink-0 items-center gap-2 whitespace-nowrap text-xs text-muted-foreground">
       {#if rpc.running}
         <span class="flex items-center gap-1.5">
           <span
