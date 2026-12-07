@@ -224,6 +224,65 @@ class OperationsStore {
   byId(id: string): Operation | null {
     return this.all.find((op) => op.id === id) ?? null;
   }
+
+  /** 某個交付檔案的最新一筆（依照路徑對回 A／M 與累計數字） */
+  docFor(path: string): DocEntry | null {
+    return this.documents.find((doc) => doc.path === path) ?? null;
+  }
+
+  /**
+   * 某個檔在本次會話留下的 patch（照時間先後，舊的在前）。
+   *
+   * 為什麼需要這個：`git_diff` 比的是**工作區對 HEAD**，使用者一 commit 完
+   * 每個檔都變成「沒有差異」—— 但「這一輪會話改了什麼」不該因為 commit 就消失。
+   * 這裡把 `edit` 的 patch 撈回來當備援（`write` 沒有 patch，要自己從內容組）。
+   */
+  patchesFor(path: string): string[] {
+    const patches: string[] = [];
+    // `all` 是新的在上面，往回推才是時間順
+    for (const op of this.all) {
+      if (op.path === path && op.patch && op.kind !== "read") patches.unshift(op.patch);
+    }
+    return patches;
+  }
+
+  /**
+   * 工作區對 HEAD 沒差異時的備援 patch（＝用**本會話自己的紀錄**畫 diff）。
+   * 1. 有 `edit` 留下的 patch → 依時間串起來（使用者要看的就是「我這一輪改了什麼」）
+   * 2. 沒 patch 但有內容 → 整份當成「新增」顯示
+   * 兩者都沒有就回 `null`，讓呼叫方自己決定要不要顯示說明。
+   */
+  sessionPatch(path: string, text: string | null): { patch: string; note: string } | null {
+    const patches = this.patchesFor(path);
+    if (patches.length > 0) {
+      return {
+        patch: patches.join("\n"),
+        note: `HEAD 已經把這個檔的變更吃掉了（工作區沒有差異），下面是本會話的 ${patches.length} 筆編輯紀錄。`,
+      };
+    }
+    if (text) {
+      return {
+        patch: fullAddPatch(path, text),
+        note: "工作區跟 HEAD 沒有差異（已經 commit 或還沒進版控），這裡把整個檔案當成新增顯示。",
+      };
+    }
+    return null;
+  }
+}
+
+/** 把整份內容包成一個「全新檔案」的 unified patch（git 對 untracked 檔就是這樣回） */
+function fullAddPatch(path: string, text: string): string {
+  const lines = text.split("\n");
+  if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+  const body = lines.map((line) => `+${line}`).join("\n");
+  return [
+    `diff --git a/${path} b/${path}`,
+    "new file mode 100644",
+    "--- /dev/null",
+    `+++ b/${path}`,
+    `@@ -0,0 +1,${lines.length} @@`,
+    body,
+  ].join("\n");
 }
 
 export const operations = new OperationsStore();

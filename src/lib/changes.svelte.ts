@@ -201,7 +201,17 @@ class ChangesStore {
       if (patch.trim()) {
         next.diff = { path, patch, sides: parseUnifiedPatch(patch) };
       } else {
-        next.diffNote = "這個檔案目前跟 HEAD 沒有差異（或這筆變更已經不在了）";
+        // 工作區對 HEAD 沒差異（通常＝這輪的變更已經 commit 完）→ 退回本會話自己的紀錄
+        const fallback = operations.sessionPatch(path, next.text);
+        if (fallback) {
+          next.diff = { path, patch: fallback.patch, sides: parseUnifiedPatch(fallback.patch) };
+          next.diffNote = fallback.note;
+        } else {
+          next.diffNote =
+            next.text === null
+              ? `這個檔已經不在工作區了（${next.error ?? "讀不到"}），沒有可以顯示的差異。`
+              : "這個檔跟 HEAD 已經沒有差異（工作區是乾淨的），本會話也沒留下可以還原的 patch。切到「內容」看完整檔案。";
+        }
       }
     } else {
       next.diffNote = messageOf(diffResult.reason);

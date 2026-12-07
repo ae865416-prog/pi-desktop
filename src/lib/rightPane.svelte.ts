@@ -6,6 +6,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { parseUnifiedPatch, type DiffSides } from "$lib/diff.js";
+import { operations } from "$lib/operations.svelte.js";
 import { rpc, type ChatItem } from "$lib/rpc.svelte.js";
 import { settings, type RightPaneTab } from "$lib/settings.svelte.js";
 import { revealRightPane } from "$lib/viewport.svelte.js";
@@ -26,7 +27,9 @@ export type DiffPayload = {
   patch: string;
   sides: DiffSides;
   /** 這份 patch 是從哪來的（commit 的 diff 不能重新載入，標題列要說清楚） */
-  origin?: "worktree" | "commit";
+  origin?: "worktree" | "commit" | "session";
+  /** 標題列要提示的說明（例如「工作區沒差異，下面改成本會話的編輯紀錄」） */
+  note?: string;
   /** `origin === "commit"` 時的 commit short hash */
   commit?: string;
 };
@@ -674,12 +677,25 @@ class RightPaneStore {
     if (!workspace) return;
     try {
       const patch = await invoke<string>("git_diff", { workspace, path: tab.path });
-      if (!patch.trim()) {
-        tab.error = "這個檔案目前跟 HEAD 沒有差異（或這筆變更已經不在了）";
+      if (patch.trim()) {
+        tab.diff = { path: tab.path, patch, sides: parseUnifiedPatch(patch), origin: "worktree" };
+        void this.#loadFileInto(tab, tab.path);
         return;
       }
-      tab.diff = { path: tab.path, patch, sides: parseUnifiedPatch(patch), origin: "worktree" };
-      void this.#loadFileInto(tab, tab.path);
+      // 工作區對 HEAD 沒差異（多半是這輪已經 commit 了）→ 用本會話自己的紀錄
+      await this.#loadFileInto(tab, tab.path);
+      const fallback = operations.sessionPatch(tab.path, tab.file?.text ?? null);
+      if (fallback) {
+        tab.diff = {
+          path: tab.path,
+          patch: fallback.patch,
+          sides: parseUnifiedPatch(fallback.patch),
+          origin: "session",
+          note: fallback.note,
+        };
+        return;
+      }
+      tab.error = "這個檔跟 HEAD 已經沒有差異（工作區是乾淨的），本會話也沒留下可以還原的 patch。";
     } catch {
       /* 檔案沒了或不是 repo：留空殼，使用者按左邊工具卡就回來了 */
     }

@@ -18,10 +18,13 @@
 - **dev 版 exe 內建 `devUrl` `http://localhost:1420`**（`src-tauri/tauri.conf.json:8`）：直接跑 `src-tauri/target/debug/pi-desktop.exe` 前要先 `npm run dev`，否則前端沒載入、不會 spawn pi。
 - **dev server 會把「空的 Composer」留在快取**：編輯 `Composer.svelte` 當下 vite 可能在寫入中途讀到空檔，把編譯結果（空元件）存進無 query 的那個 key，之後視窗就沒有輸入框。判定 `curl -s "http://localhost:1420/src/lib/components/app/Composer.svelte" | wc -c`（938 = 壞、十萬多 = 好；加 `?t=1` 一定正常，所以要看無參數那個）→ `touch` 該檔等 4 秒再 reload 就會好。改完 `.svelte` 後建議先確認一次再跟人家說「開好了」。
 - **`window.__piDesktop.rpc` 可能是 HMR 之前的舊實例**：熱更新換掉模組後，`main.ts` 那份 `__piDesktop` 還指著舊 store，量到的 `running`／`pid` 會跟 Rust 對不上；`await import("/src/lib/rpc.svelte.ts")` 又會再造第三份。要量狀態先 `location.reload()` 再量，別用 import 比對身分。
+- **`git_diff` 比的是「工作區對 HEAD」**：這一輪 commit 完，每個檔都是空 patch —— 但清單上的 A／M／± 是**會話**統計，兩者不同基準。要嗎 offer 兩個選項，要嗎像 ADR-0012 那樣：git 空的就降級成本會話的 patch，**不要**讓一個沉默的空白冒充「沒有變」。
+- **bash（MSYS）裡 `taskkill` 的旗標會被打成路徑**：`taskkill /F /PID <pid>` 會回一堆亂碼或静默失敗，要寫 `taskkill //F //PID <pid>`；殺完用 `tasklist | grep <name>` 驗一次（安靜不代表死了，我就被舊的 webview 鎖住 exe 而 cargo 寫不進去）。
+- **dev 版 exe 同時只能跑一份**：網頁資料夾被佔住時，第二份會 `failed to create webview: HRESULT(0x8007139F)`。想帶 `--remote-debugging-port` 就得先把舊的那份（`tasklist | grep pi-desktop`）殺乾淨，再用 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=... npx tauri dev`（直接跑 exe 會因為少了 devUrl 的前置環境而失敗）。
 
 ## 想看 UI 的狀態
 
-- dev 時 `window.__piDesktop = { rightPane, rpc, settings }`（`src/main.ts`），配 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222` 開 exe，再用 `tmp/cdp.mjs`（`tmp/` 已 ignore）：
+- dev 時 `window.__piDesktop = { rightPane, rpc, settings, operations, changes, … }`（`src/main.ts`），配 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222` 開 exe，再用 `tmp/cdp.mjs`（`tmp/` 已 ignore）：
   - `node tmp/cdp.mjs '<js 表達式>' out.png` — 在頁面裡執行並可順便截圖
   - 驗收腳本：`scripts/check-models.mjs [level]`、`scripts/check-gate.mjs readonly|confirm|full "<prompt>"`
 - **`.cm-mergeView` 只能吃全域 CSS**：`@codemirror/merge` 自己給 `.cm-mergeView { overflow-y: auto }`，卻同時對裡面的 `.cm-editor` 下 `height: auto !important; overflow-y: visible !important`，高度完全是宿主責任 —— 沒給就是內容往外爆、被外層 `overflow-hidden` 裁掉（症狀：diff 上下左右都捲不動）。而 `EditorView.theme()` 與 `EditorView.baseTheme()` 寫的 `.cm-mergeView` 都會被加成 `.ͼ1 .cm-mergeView`（`.ͼ1` 那顆 class 在 `.cm-editor` 上，`.cm-mergeView` 是它的**父層**）→ 永遠不命中。正解：`src/app.css` 裡的全域 `.cm-mergeView { height: 100% }`。

@@ -582,13 +582,22 @@
     {:else if (kind === "file" && rightPane.file) || (kind === "diff" && rightPane.diff)}
       {#if unifiedRows}
         <!-- 單欄：雙欄行號（舊│新），長行自己折行對齊 -->
-        <div class="absolute inset-0 min-h-0 min-w-0">
-          <UnifiedDiff
-            rows={unifiedRows}
-            initialScrollTop={resumeScroll()}
-            focusLine={rightPane.diff?.sides.firstChangedLine ?? null}
-            onscroll={onUnifiedScroll}
-          />
+        <div class="absolute inset-0 flex min-h-0 min-w-0 flex-col">
+          {#if rightPane.diff?.note}
+            <div
+              class="shrink-0 border-b border-border bg-muted/40 px-2 py-1 text-[10px] leading-snug text-muted-foreground"
+            >
+              {rightPane.diff.note}
+            </div>
+          {/if}
+          <div class="relative min-h-0 flex-1">
+            <UnifiedDiff
+              rows={unifiedRows}
+              initialScrollTop={resumeScroll()}
+              focusLine={rightPane.diff?.sides.firstChangedLine ?? null}
+              onscroll={onUnifiedScroll}
+            />
+          </div>
         </div>
       {:else}
         <div class="absolute inset-0 min-h-0 min-w-0" bind:this={host}></div>

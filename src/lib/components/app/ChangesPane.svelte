@@ -321,8 +321,17 @@
           <div class="p-3 text-[11px] text-muted-foreground">載入中…</div>
         {:else if changes.mode === "diff"}
           {#if rows}
-            <div class="absolute inset-0 min-h-0 min-w-0">
-              <UnifiedDiff {rows} focusLine={payload?.diff?.sides.firstChangedLine ?? null} />
+            <div class="absolute inset-0 flex min-h-0 min-w-0 flex-col">
+              {#if payload?.diffNote}
+                <div
+                  class="shrink-0 border-b border-border bg-muted/40 px-2 py-1 text-[10px] leading-snug text-muted-foreground"
+                >
+                  {payload.diffNote}
+                </div>
+              {/if}
+              <div class="relative min-h-0 flex-1">
+                <UnifiedDiff {rows} focusLine={payload?.diff?.sides.firstChangedLine ?? null} />
+              </div>
             </div>
           {:else if payload?.diff && !payload.diff.sides.parsed}
             <pre
