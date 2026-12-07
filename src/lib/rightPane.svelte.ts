@@ -46,6 +46,8 @@ export const SPLIT_DIFF_MIN_WIDTH = 560;
 
 /** 同時最多幾個分頁（超過就關掉最舊的，避免記憶體被吃光） */
 export const MAX_PANE_TABS = 8;
+/** 「重開上次關掉的」最多記幾頁（全域執行期有效，不進 settings） */
+export const MAX_CLOSED_TABS = 10;
 
 /** Rust `preview_page` 的回傳：網頁檔內容 + 給 iframe srcdoc 用的 base */
 export type PreviewPage = {
@@ -163,7 +165,15 @@ class RightPaneStore {
   diffMode = $state<DiffMode>("auto");
 
   #restored = false;
+  /**
+   * 剛關掉的分頁（後進先出）。只活在這次執行期：重開程式回不到上一批關掉的，
+   * 這是刻意的 —— 存的只是分頁物件，裡面的檔案內容早就臭掉了。
+   */
+  #closed = $state<PaneTab[]>([]);
 
+  get canReopen(): boolean {
+    return this.#closed.length > 0;
+  }
   get active(): PaneTab | null {
     return this.tabs.find((tab) => tab.id === this.activeId) ?? this.tabs[0] ?? null;
   }
@@ -287,7 +297,9 @@ class RightPaneStore {
   closeTab(id: string): void {
     const index = this.tabs.findIndex((tab) => tab.id === id);
     if (index < 0) return;
-    const wasActive = this.tabs[index]?.id === this.activeId;
+    const closing = this.tabs[index];
+    const wasActive = closing?.id === this.activeId;
+    if (closing) this.#remember(closing);
     this.tabs = this.tabs.filter((tab) => tab.id !== id);
     if (this.tabs.length === 0) {
       const home = emptyTab("home");
@@ -304,9 +316,58 @@ class RightPaneStore {
   closeOthers(id: string): void {
     const keep = this.tabs.find((tab) => tab.id === id);
     if (!keep) return;
+    for (const tab of this.tabs) if (tab.id !== id) this.#remember(tab);
     this.tabs = [keep];
     this.activeId = keep.id;
     this.#persist();
+  }
+
+  /** 關掉全部分頁（留一個空白分頁，不然右欄會變成一塊空的） */
+  closeAll(): void {
+    for (const tab of this.tabs) this.#remember(tab);
+    const home = emptyTab("home");
+    this.tabs = [home];
+    this.activeId = home.id;
+    this.#persist();
+  }
+
+  /**
+   * 重開剛關掉的分頁（後進先出）。內容原樣帶回來 —— 檔案內容可能已經過期，
+   * 所以 `file`／`diff` 分頁重開後會再讀一次。
+   */
+  reopenLast(): void {
+    const tab = this.#closed.at(-1);
+    if (!tab) return;
+    this.#closed = this.#closed.slice(0, -1);
+    if (this.tabs.some((candidate) => candidate.id === tab.id)) return;
+    this.tabs = [...this.tabs, tab];
+    this.activeId = tab.id;
+    this.#persist();
+    if (tab.kind === "file" && tab.path) void this.#loadFile(tab, tab.path);
+    else if (tab.kind === "diff" && tab.path) void this.#restoreDiff(tab);
+  }
+
+  /**
+   * 存檔後把分頁裡那份內容換成剛寫回去的（行數、大小一起更新）。
+   *
+   * 同一個檔可能同時開在兩個分頁，它們手上的都是舊內容 —— 一起換。
+   */
+  markFileSaved(path: string, text: string): void {
+    const lines = text === "" ? 0 : text.split("\n").length;
+    const size = new TextEncoder().encode(text).length;
+    for (const tab of this.tabs) {
+      const file = tab.file;
+      if (tab.kind !== "file" || !file || file.path !== path) continue;
+      tab.file = { ...file, text, size, lines, truncated: false };
+    }
+  }
+
+  /** 記一筆關掉的分頁；空白分頁沒東西好重開就跳過 */
+  #remember(tab: PaneTab): void {
+    if (tab.kind === "home" && !tab.path) return;
+    this.#closed = [...this.#closed.filter((candidate) => candidate.id !== tab.id), tab].slice(
+      -MAX_CLOSED_TABS,
+    );
   }
 
   // ── 檔案／diff ────────────────────────────────────────────────────

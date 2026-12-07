@@ -460,7 +460,7 @@ class RpcStore {
     }
     this.sessionsLoading = true;
     try {
-      this.sessions = await invoke<PiSession[]>("list_sessions", { workspace: cwd });
+      this.sessions = await invoke<PiSession[]>("list_sessions", { workspace: cwd, limit: 200 });
       this.sessionsError = null;
     } catch (e) {
       this.sessionsError = e instanceof Error ? e.message : String(e);
@@ -555,6 +555,38 @@ class RpcStore {
     }
     await invoke("delete_session", { workspace: cwd, path: session.path });
     await this.loadSessions();
+  }
+
+  /**
+   * 一次刪很多會話（清單多選）。
+   *
+   * 抽到這裡而不是在元件裡迴圈，是因為「正在接的那個」要先放掉（而且只放一次），
+   * 然後只重掃一遍清單。回傳實際刪掉幾筆、失敗的錯誤訊息列表。
+   */
+  async deleteSessions(targets: PiSession[]): Promise<{ deleted: number; errors: string[] }> {
+    const cwd = this.cwd ?? settings.workspace;
+    if (!cwd || targets.length === 0) return { deleted: 0, errors: [] };
+    const isActive = (session: PiSession): boolean =>
+      this.sessionFile === session.path || this.sessionPath === session.path;
+    if (targets.some(isActive)) {
+      if (this.running) await this.start(cwd, this.tier);
+      else {
+        this.sessionPath = null;
+        this.sessionFile = null;
+      }
+    }
+    let deleted = 0;
+    const errors: string[] = [];
+    for (const session of targets) {
+      try {
+        await invoke("delete_session", { workspace: cwd, path: session.path });
+        deleted += 1;
+      } catch (e) {
+        errors.push(`${session.title || session.id.slice(0, 8)}：${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    await this.loadSessions();
+    return { deleted, errors };
   }
 
   /**

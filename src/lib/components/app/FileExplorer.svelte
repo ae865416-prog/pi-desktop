@@ -9,12 +9,13 @@
   import Search from "@lucide/svelte/icons/search";
   import X from "@lucide/svelte/icons/x";
   import { invoke } from "@tauri-apps/api/core";
+  import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import FileContextMenu from "$lib/components/app/FileContextMenu.svelte";
   import { rpc } from "$lib/rpc.svelte.js";
   import { settings } from "$lib/settings.svelte.js";
 
   /**
-   * 工作區檔案總管（「檔案」分頁的內容）：左邊目錄樹、右邊唯讀預覽。
+   * 工作區檔案總管（「檔案」分頁的內容）：左邊目錄樹、右邊檢視器（可切編輯）。
    *
    * 狀態全在這個元件裡（不進 store）—— 每個 `file` 分頁各自記自己的展開狀態，
    * 切分頁回来還在，關掉分頁就一起消失，比塞進 `PaneTab` 乾淨。
@@ -28,6 +29,8 @@
 
   type TreeEntry = { path: string; name: string; isDir: boolean };
   type WorkspaceTree = { workspace: string; entries: TreeEntry[]; truncated: boolean };
+  /** 對應 Rust `list_workspace_tree_stream` 的 `briefing-tree-progress` 事件 */
+  type TreeProgress = { scanned: number; path: string; done: boolean; truncated: boolean };
 
   let {
     path = "",
@@ -51,28 +54,47 @@
   let openDirs = $state<Set<string>>(new Set());
   let listOpen = $state(true);
   let filterInput = $state<HTMLInputElement | null>(null);
+  /** 掃描進度（Rust 每 50 筆丟一次事件）；null = 沒在掃 */
+  let scan = $state<{ scanned: number; path: string } | null>(null);
+  /** 上一次真正掃完的工作區（普通的 let，故意不讓它觸發 effect 重跑） */
+  let loadedWorkspace = "";
 
   const fileCount = $derived(entries.filter((entry) => !entry.isDir).length);
   const query = $derived(filter.trim().toLowerCase());
 
-  /** 讀整棵樹（開分頁時一次，之後只有按重新整理才再掃） */
+  /** 讀整棵樹（開分頁時一次，換工作區或按重新整理才再掃） */
   let token = 0;
   async function load(target: string): Promise<void> {
     const mine = ++token;
     loading = true;
     error = null;
+    scan = { scanned: 0, path: "" };
+    let unlisten: UnlistenFn | null = null;
     try {
-      const tree = await invoke<WorkspaceTree>("list_workspace_tree", { workspace: target });
+      // 先掛好進度 listener 再叫 Rust 掃，不然前 50 筆的進度會漏掉
+      unlisten = await listen<TreeProgress>("briefing-tree-progress", (event) => {
+        if (mine !== token) return;
+        const { scanned, path: at, done } = event.payload;
+        scan = done ? null : { scanned, path: at };
+      });
+      const tree = await invoke<WorkspaceTree>("list_workspace_tree_stream", {
+        workspace: target,
+      });
       if (mine !== token) return;
       entries = tree.entries;
       truncated = tree.truncated;
+      loadedWorkspace = target;
     } catch (reason) {
       if (mine !== token) return;
       entries = [];
       truncated = false;
       error = reason instanceof Error ? reason.message : String(reason);
     } finally {
-      if (mine === token) loading = false;
+      unlisten?.();
+      if (mine === token) {
+        loading = false;
+        scan = null;
+      }
     }
   }
 
@@ -82,6 +104,14 @@
       entries = [];
       error = "還沒綁定工作區";
       return;
+    }
+    if (target !== loadedWorkspace) {
+      // 換工作區：舊的樹、展開狀態、過濾字都跟新目錄無關，先清掉再重掃，
+      // 不然會看著上一個專案的檔名等新清單
+      entries = [];
+      truncated = false;
+      openDirs = new Set();
+      filter = "";
     }
     void load(target);
   });
@@ -189,7 +219,13 @@
         </button>
       {/if}
       <span class="truncate">工作區檔案</span>
-      <span class="shrink-0 tabular-nums">{fileCount}</span>
+      {#if scan}
+        <span class="shrink-0 tabular-nums text-foreground/70" title={scan.path}>
+          {scan.scanned}
+        </span>
+      {:else}
+        <span class="shrink-0 tabular-nums">{fileCount}</span>
+      {/if}
       <button
         type="button"
         class="ml-auto shrink-0 rounded p-0.5 transition-colors hover:bg-muted hover:text-foreground"
@@ -237,6 +273,13 @@
     <div class="min-h-0 flex-1 overflow-y-auto px-0.5 py-1">
       {#if error}
         <p class="px-2 py-2 text-[11px] leading-relaxed text-destructive">{error}</p>
+      {:else if scan}
+        <p class="px-2 py-2 text-[11px] leading-relaxed text-muted-foreground">
+          掃描中… 已找到 <span class="tabular-nums text-foreground/80">{scan.scanned}</span> 筆
+          {#if scan.path}<span class="block truncate font-mono text-[10px] opacity-70"
+              >{scan.path}</span
+            >{/if}
+        </p>
       {:else if loading && entries.length === 0}
         <p class="px-2 py-2 text-[11px] text-muted-foreground">讀取目錄…</p>
       {:else if rows.length === 0}

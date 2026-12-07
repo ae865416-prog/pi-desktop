@@ -98,12 +98,14 @@ pub fn run() {
             rpc::rpc_pid,
             rpc::rpc_set_tier,
             files::read_workspace_file,
+            files::write_workspace_file,
             files::read_external_file,
             files::register_external_paths,
             files::reveal_in_file_manager,
             files::open_with_default_app,
             files::workspace_paths_exist,
             files::list_workspace_tree,
+            files::list_workspace_tree_stream,
             git::git_changes,
             git::git_diff,
             git::git_log,
@@ -117,7 +119,8 @@ pub fn run() {
             trust::set_workspace_trust,
             models::probe_models,
             preview::preview_page,
-            preview::probe_local_url
+            preview::probe_local_url,
+            preview::probe_local_url_async
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")

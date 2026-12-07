@@ -2,6 +2,10 @@
 
 ## 現在狀態
 
+- **右欄六項技術債全清掉了**：`file` 分頁可以真的改（CodeMirror `readOnly:false`＋「編輯」鈕切成 `contenteditable`、改到就冒 dirty 點與`儲存`鈕、`Ctrl+S` 也存）—— 寫回走新的 `write_workspace_file`（同一道 `resolve_in_workspace`、只寫已存在的檔、8 MB 上限，回 `FileWrite { path, bytes }`），存完 `rightPane.markFileSaved()` 把同一個檔的所有分頁一起換成新內容；檔案總管換成 `list_workspace_tree_stream`（邊走邊丟 `briefing-tree-progress`，前端顯示「掃描中… 已找到 N 筆」），換工作區就自動重掃並清掉展開／過濾狀態；分頁多了 `closeAll()` 與 `reopenLast()`（`MAX_CLOSED_TABS=10`、後進先出、只活在這次執行期）；會話清單 `list_sessions` 多了 `limit`（預設 200、上限 500，以前死 50）。
+- **會話清單搜尋／分組／多選刪除**：超過 3 筆才冒出搜尋框（標題／id／路徑）、清單按「今天／昨天／更早」分組、`多選刪除` 進去後一鍵丟資源回收桶（`rpc.deleteSessions()`，動到正在聊的那筆就先開新會話，最後只重掃一次清單，二次確認框會把要刪的列出來）。
+- **`browser` 分頁自己會回來**：dev server 中途掛掉就顯示「連不上 —— 它回來就自動重新載入」＋`馬上重試`，探測回來後 iframe 自動重載（`probe_local_url` 現在把所有解析位址都試一輪，`localhost` 先給 `::1` 而 server 只聽 v4 時不會再誤報）。
+- **ADR 0010 收尾**：`/stop` 從 `Composer.svelte` 的自接指令清單與 `send()` 分支移除，停止統一走忙碌時那顆圓形鍵（`rpc.stopRun()`）；ADR 狀態改成已實作。
 - **上下文分項＋tok/s 已修好（只動前端，HMR 就會接）**：分項不再拿畫面字數反推 —— 系統提示詞與工具定義取 pi 回的原文（`get_messages` 的 `sections`／`toolsAdded`），對話是扣完的差額；tok/s 的真凶是 token 基準永遠停在 0（`send()` 先把 `runStartedAt` 佔走，`agent_start` 的 `runStartedAt === null` 判斷永不成立）導致每輪都拿整場累計去除，現在 `send()`／`agent_start` 都無條件重抓基準、`agent_settled` 結算幂等。同一份 log 舊算法 27,420 tok/s → 新算法 90 tok/s。
 - **右欄整套實機驗完了**：工作區檔案總管（285 筆、過濾框）、點檔開唯讀預覽（`54 行 · 1.5 KB`）、右鍵五動作、狀態列三顆 chip、`diff`／`ops`／`git` 分頁、`Shift`＋右鍵退預設選單、「用預設應用程式開啟」實際叫得動。外部檔（`/c/…` → `C:\…`）走 `read_external_file`＋`ExternalAllowlist`，只認本輪碰過的路徑，路徑列與「最近的檔案」標「外部」徽章。
 - **opener 的 `**` scope 收掉了**：`capabilities/default.json` 只留 `opener:default`；「在檔案總管中顯示」「用預設應用程式開啟」改走 `files.rs` 的 `reveal_in_file_manager`／`open_with_default_app`，共用 `authorize_system_target()`（工作區內走 `resolve_in_workspace`，外面必須是登記過的外部檔）。前端 `FileContextMenu.svelte` 收斂成 `systemAction()`。
@@ -14,20 +18,11 @@
 
 ## 下一步
 
-1. 技術債照順序往下推（`file` 分頁還只是唯讀檢視器）。
-
-### 技術債（照順序）
-
-- `file` 分頁仍是唯讀檢視器，不能在這裡編輯。
-- 檔案總管換工作區不自動重掃；大 repo 首次掃描沒有進度顯示。
-- 分頁沒有「全部關掉／重開上次關掉的」。
-- 會話清單沒有搜尋與時間分組，`list_sessions` 直接截 50 筆；刪會話一次只能一筆。
-- `browser` 分頁 dev server 中途掛掉要自己按重新載入。
-- `docs/adr/0010-run-control.md`（送出／停止同一顆按鈕）已決定未實作。
+- 技術債清單清空了，等風派新的；`docs/adr/` 裡還沒實作的決策自己數一下。
 
 ## 踩坑
 
-- 全部在 `docs/PITFALLS.md`。這輪新增兩條最容易再犯的：**前端報 `Command xxx not found` ＝ exe 比源碼舊**（`cargo test` 不算重編，`cargo build` 才算）；**不要為了省事把 `opener:allow-open-path` 的 `**` 加回去**（等於讓 webview 叫系統開整顆硬碟）。
+- 全部在 `docs/PITFALLS.md`。這輪新增三條最容易再犯的：**前端報 `Command xxx not found` ＝ exe 比源碼舊**（`cargo test` 不算重編，`cargo build` 才算）；**不要為了省事把 `opener:allow-open-path` 的 `**` 加回去**（等於讓 webview 叫系統開整顆硬碟）。
 - Svelte 5 `$state` 陣列：`this.tabs = next` 之後要拿 store 裡那個 proxy 改欄位。
 - 診斷「元件整個不見」：先 `curl` 那個模組看大小（dev server transform 卡住，`touch` 一下就好）。
 

@@ -407,9 +407,12 @@ fn updated_ms(path: &Path) -> u64 {
         .unwrap_or(0)
 }
 
-/// 列出某個工作區的 pi 會話（新到舊，最多 50 筆）
+/// 列出某個工作區的 pi 會話（新到舊；`limit` 不給就是 200 筆，上限 500）
+///
+/// 以前寫死 50 筆，會話一多就「明明有卻看不到」。現在前端把上限拉高，
+/// 真正要看全部的人是靠搜尋篩選，不是靠一頁一頁捲。
 #[tauri::command]
-pub fn list_sessions(workspace: String) -> Result<Vec<SessionEntry>, String> {
+pub fn list_sessions(workspace: String, limit: Option<usize>) -> Result<Vec<SessionEntry>, String> {
     let Some(root) = sessions_root() else {
         return Err("找不到使用者家目錄，無法讀取 pi 會話".to_string());
     };
@@ -449,7 +452,7 @@ pub fn list_sessions(workspace: String) -> Result<Vec<SessionEntry>, String> {
         });
     }
     sessions.sort_by_key(|s| std::cmp::Reverse(s.updated_ms));
-    sessions.truncate(50);
+    sessions.truncate(limit.unwrap_or(200).clamp(1, 500));
     Ok(sessions)
 }
 

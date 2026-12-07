@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::Serialize;
-use tauri::State;
+use tauri::{AppHandle, Emitter, State};
 
 /// 最多回這麼多內容（ADR-0006：> 2MB 先截斷並提示）
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
@@ -165,6 +165,38 @@ pub fn read_workspace_file(workspace: String, path: String) -> Result<FileSlice,
     let target = resolve_in_workspace(&root, &path)?;
     let display = relative_display(&root, &target);
     read_slice(&target, &root, display, false)
+}
+
+/// 儲存結果：前端拿 `bytes` 更新「N 行 · 大小」 那行
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileWrite {
+    pub path: String,
+    pub bytes: u64,
+}
+
+/// 寫回工作區裡的檔案（右欄的編輯模式用）。
+///
+/// 跟讀檔走同一道門（`resolve_in_workspace`），所以 `..\..\` 和指向外面的 symlink
+/// 一樣進不來；只寫已存在的檔（建新檔走 agent，不在這裡長），
+/// 而且擋在 8 MB 以下 —— 超過就不是「順手改兩行」，用編輯器／agent 去做。
+#[tauri::command]
+pub fn write_workspace_file(workspace: String, path: String, text: String) -> Result<FileWrite, String> {
+    const MAX_WRITE_BYTES: u64 = 8 * 1024 * 1024;
+    let root = fs::canonicalize(&workspace).map_err(|e| format!("工作區打不開：{e}"))?;
+    let target = resolve_in_workspace(&root, &path)?;
+    let meta = fs::metadata(&target).map_err(|e| format!("檔案不存在或讀不到：{e}"))?;
+    if !meta.is_file() {
+        return Err(format!("這不是一般檔案，不給儲存：{path}"));
+    }
+    if text.len() as u64 > MAX_WRITE_BYTES {
+        return Err("內容超過 8 MB，不用在這裡存：交給 agent 或外面的編輯器".into());
+    }
+    fs::write(&target, text.as_bytes()).map_err(|e| format!("寫不進去：{e}"))?;
+    Ok(FileWrite {
+        path: relative_display(&root, &target),
+        bytes: text.len() as u64,
+    })
 }
 
 /// 讀一個「已登記」的外部檔案（唯讀、一樣過大小與二進位過濾）。
@@ -419,8 +451,82 @@ pub fn list_workspace_tree(workspace: String) -> Result<WorkspaceTree, String> {
     })
 }
 
+/// 掃描進度（`briefing-tree-progress` 事件）：大 repo 第一次掃要一兩秒，
+/// 前端靠這個顯示「掃到第幾筆」而不是乾等一個轉圈圈。
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TreeProgress {
+    /// 目前已累積的筆數
+    scanned: usize,
+    /// 剛掃到的那一筆（相對工作區）
+    path: String,
+    /// 掃完了沒有；收尾一定送一筆 `done: true`
+    done: bool,
+    /// 有沒有被筆數上限切掉（只在 `done` 那筆才有意義）
+    truncated: bool,
+}
+
+/// 帶進度事件的目錄樹：每 50 筆丟一次 `briefing-tree-progress`。
+///
+/// 不管前端有沒有在聽、有沒有中途把分頁關掉，最後都會補一筆 `done`，
+/// 所以不會出現卡在「掃描中」的殘影。
+#[tauri::command]
+pub fn list_workspace_tree_stream(
+    app: AppHandle,
+    workspace: String,
+) -> Result<WorkspaceTree, String> {
+    let root = fs::canonicalize(&workspace).map_err(|e| format!("工作區打不開：{e}"))?;
+    let mut entries = Vec::new();
+    let truncated;
+    {
+        let mut last = 0usize;
+        let mut report = |scanned: usize, path: &str| {
+            if scanned.saturating_sub(last) < 50 {
+                return;
+            }
+            last = scanned;
+            let _ = app.emit(
+                "briefing-tree-progress",
+                TreeProgress {
+                    scanned,
+                    path: path.to_string(),
+                    done: false,
+                    truncated: false,
+                },
+            );
+        };
+        truncated = walk_tree_reporting(&root, &root, &mut entries, 0, &mut report);
+    }
+    let _ = app.emit(
+        "briefing-tree-progress",
+        TreeProgress {
+            scanned: entries.len(),
+            path: String::new(),
+            done: true,
+            truncated,
+        },
+    );
+    Ok(WorkspaceTree {
+        workspace: root.to_string_lossy().into_owned(),
+        entries,
+        truncated,
+    })
+}
+
 /// 遞迴走一層：回傳「有沒有被上限切掉」
 fn walk_tree(root: &Path, dir: &Path, out: &mut Vec<TreeEntry>, depth: usize) -> bool {
+    walk_tree_reporting(root, dir, out, depth, &mut |_, _| {})
+}
+
+/// 帶進度回報的版本：每長出一筆就 `report(已掃筆數, 這筆的路徑)`。
+/// 大 repo 第一次掃要一兩秒，前端靠這個顯示「掃到哪」而不是乾等。
+fn walk_tree_reporting(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<TreeEntry>,
+    depth: usize,
+    report: &mut dyn FnMut(usize, &str),
+) -> bool {
     if depth > TREE_MAX_DEPTH {
         return false;
     }
@@ -465,7 +571,7 @@ fn walk_tree(root: &Path, dir: &Path, out: &mut Vec<TreeEntry>, depth: usize) ->
         if out.len() >= TREE_MAX_ENTRIES {
             return true;
         }
-        out.push(TreeEntry {
+        let entry = TreeEntry {
             path: relative_display(root, &path),
             name: path
                 .file_name()
@@ -473,14 +579,16 @@ fn walk_tree(root: &Path, dir: &Path, out: &mut Vec<TreeEntry>, depth: usize) ->
                 .to_string_lossy()
                 .into_owned(),
             is_dir: true,
-        });
-        truncated |= walk_tree(root, &path, out, depth + 1);
+        };
+        report(out.len() + 1, &entry.path);
+        out.push(entry);
+        truncated |= walk_tree_reporting(root, &path, out, depth + 1, report);
     }
     for path in files {
         if out.len() >= TREE_MAX_ENTRIES {
             return true;
         }
-        out.push(TreeEntry {
+        let entry = TreeEntry {
             path: relative_display(root, &path),
             name: path
                 .file_name()
@@ -488,7 +596,9 @@ fn walk_tree(root: &Path, dir: &Path, out: &mut Vec<TreeEntry>, depth: usize) ->
                 .to_string_lossy()
                 .into_owned(),
             is_dir: false,
-        });
+        };
+        report(out.len() + 1, &entry.path);
+        out.push(entry);
     }
     truncated
 }
@@ -601,7 +711,7 @@ mod tests {
         assert!(error.contains("也不是本輪看過的外部檔"), "{error}");
 
         // 登記後就放得過
-        register_external(&allowlist, &root, &[outside_text.clone()]);
+        register_external(&allowlist, &root, std::slice::from_ref(&outside_text));
         let allowed =
             authorize_system_target(&allowlist, &root, &outside_text).expect("登記後放行");
         assert_eq!(path_key(&allowed), path_key(&outside));
@@ -665,7 +775,7 @@ mod tests {
             .expect_err("沒登記過的外部檔要擋");
         assert!(denied.contains("操作紀錄"), "{denied}");
 
-        let resolved = register_external(&allowlist, &root, &[outside_text.clone()]);
+        let resolved = register_external(&allowlist, &root, std::slice::from_ref(&outside_text));
         assert_eq!(resolved.len(), 1);
         let resolved = resolved[0].clone().expect("登記後要回實際路徑");
         assert!(!resolved.contains(r"\\?\"), "{resolved}");

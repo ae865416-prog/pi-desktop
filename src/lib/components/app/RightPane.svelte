@@ -2,6 +2,7 @@
   import ArrowUpRight from "@lucide/svelte/icons/arrow-up-right";
   import ChevronLeft from "@lucide/svelte/icons/chevron-left";
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
+  import CircleX from "@lucide/svelte/icons/circle-x";
   import ExternalLink from "@lucide/svelte/icons/external-link";
   import FileText from "@lucide/svelte/icons/file-text";
   import GitBranch from "@lucide/svelte/icons/git-branch";
@@ -9,11 +10,14 @@
   import Layers from "@lucide/svelte/icons/layers";
   import PanelRightClose from "@lucide/svelte/icons/panel-right-close";
   import Pencil from "@lucide/svelte/icons/pencil";
+  import Save from "@lucide/svelte/icons/save";
   import RefreshCw from "@lucide/svelte/icons/refresh-cw";
   import RotateCw from "@lucide/svelte/icons/rotate-cw";
   import SquarePlus from "@lucide/svelte/icons/square-plus";
+  import Undo2 from "@lucide/svelte/icons/undo-2";
   import X from "@lucide/svelte/icons/x";
-  import { mountMerge, mountViewer, type MountedViewer } from "$lib/codemirror.js";
+  import { invoke } from "@tauri-apps/api/core";
+  import { mountEditor, mountMerge, mountViewer, type MountedEditor, type MountedViewer } from "$lib/codemirror.js";
   import GitPanel from "$lib/components/app/GitPanel.svelte";
   import ChangesPane from "$lib/components/app/ChangesPane.svelte";
   import FileExplorer from "$lib/components/app/FileExplorer.svelte";
@@ -28,6 +32,8 @@
   } from "$lib/rightPane.svelte.js";
   import { MAX_RIGHT_PANE_WIDTH, MIN_RIGHT_PANE_WIDTH, settings, type RightPaneTab } from "$lib/settings.svelte.js";
   import { formatBytes } from "$lib/utils.js";
+  import { rpc } from "$lib/rpc.svelte.js";
+  import { toasts } from "$lib/toast.svelte.js";
 
   /**
    * 右欄外殼（ADR-0006 → ADR-0010）：標題列現在是**分頁列**，
@@ -47,8 +53,23 @@
   const active = $derived(rightPane.active);
   const kind = $derived<RightPaneTab>(rightPane.tab);
 
-  /** CodeMirror 掛載點：內容一變就把舊實例收掉重掛（唯讀，不用同步狀態） */
+  /** CodeMirror 掛載點：內容一變就把舊實例收掉重掛 */
   let host = $state<HTMLElement | null>(null);
+  /**
+   * 右欄的編輯模式（ADR-0006 之後的「可存檔」擴充）。
+   *
+   * 狀態故意不進 store —— 草稿只在這個視窗裡有意義，而分頁一關就该丟掉：
+   * - `drafts`：key = `分頁|路徑` → 編輯器裡還沒存回去的內容（切分頁回來還在）
+   * - `editKeys`：哪些 key 現在是編輯模式（切回分頁不用再按一次編輯）
+   */
+  const drafts = new Map<string, string>();
+  let editKeys = $state<Set<string>>(new Set());
+  /** 現在這頁是不是編輯模式（給 UI 用，真來源是上面的 editKeys） */
+  let editing = $state(false);
+  let dirty = $state(false);
+  let saving = $state(false);
+  /** 目前掛著的編輯器實例（存檔、離開要先問有沒有髒都靠它） */
+  let editor: MountedEditor | null = null;
   /** 內容區實測寬度（ResizeObserver）：右欄拖寬拖窄時決定 diff 用單欄或並排 */
   let contentWidth = $state(0);
   let contentBox = $state<HTMLElement | null>(null);
@@ -72,6 +93,46 @@
   const scrollKey = $derived(
     `${active?.id ?? ""}|${kind === "diff" ? (rightPane.diff?.path ?? "") : (rightPane.file?.path ?? "")}`,
   );
+  /**
+   * dev server 存活監看：本欄開著的本機網址每 2.5 秒探一次 TCP。
+   *
+   * 之前 dev server 中途掛掉，iframe 就永遠停在舊畫面（或白屏），使用者得自己想起來
+   * 去按重新載入。現在掛掉就在上方出一條紅字條、等它回來自己把 iframe 重掛一次。
+   * 探測走 `probe_local_url_async`（Rust 端 spawn_blocking），連不上時那 1.2 秒
+   * 不會卡住 webview。
+   */
+  let devServerDown = $state(false);
+  $effect(() => {
+    const url = rightPane.remoteUrl;
+    devServerDown = false;
+    if (kind !== "browser" || !url) return;
+    let live = true;
+    const tick = async (): Promise<void> => {
+      if (!live || document.visibilityState === "hidden") return;
+      try {
+        const report = await invoke<{ reachable: boolean }>("probe_local_url_async", { url });
+        if (!live) return;
+        if (!report.reachable) {
+          devServerDown = true;
+          return;
+        }
+        if (devServerDown) {
+          devServerDown = false;
+          // 回來就把 iframe 重掛一次：掛著的時候 HMR 的 websocket 早就斷了，不重載畫面不會自己醒
+          rightPane.reloadPreview();
+          toasts.show("dev server 回來了，已自動重新載入");
+        }
+      } catch {
+        // 探測自己失敗（網址解析不到之類）不當成「掛了」，下一輪再看
+      }
+    };
+    const timer = setInterval(() => void tick(), 2500);
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
+  });
+
   /** 上次這個檔案捲到哪；沒有就走「跳到第一個變更行」 */
   function resumeScroll(): number {
     return lastScrollKey === scrollKey ? lastScroll : 0;
@@ -152,6 +213,8 @@
     const file = rightPane.file;
     const diff = rightPane.diff;
     const id = active?.id ?? "";
+    // 編輯模式：不讀 draft 本身（它不是 $state），但要在切模式時重掛
+    const editThis = wantEdit;
     // 單欄 diff 由 <UnifiedDiff> 自己管，這裡不碰
     const htmlUnified = unifiedRows !== null;
     if (!element || htmlUnified) return;
@@ -166,6 +229,9 @@
 
     const mount = async () => {
       if (current === "diff" && diff && diff.sides.parsed) {
+        editor = null;
+        editing = false;
+        dirty = false;
         viewer = await mountMerge(
           element,
           diff.path,
@@ -173,7 +239,26 @@
           diff.sides.newText,
           resumeAt > 0 ? undefined : (diff.sides.firstChangedLine ?? undefined),
         );
+      } else if (current === "file" && file && editThis) {
+        // 有草稿就接著打，不然從磁碟上那份開始
+        const draft = drafts.get(key);
+        const mounted = await mountEditor(
+          element,
+          file.path,
+          draft ?? file.text,
+          (next) => {
+            dirty = next;
+          },
+          () => void saveFile(),
+        );
+        editor = mounted;
+        viewer = mounted;
+        editing = true;
+        dirty = mounted.isDirty();
       } else if (current === "file" && file) {
+        editor = null;
+        editing = false;
+        dirty = false;
         viewer = await mountViewer(element, file.path, file.text);
       }
       if (!alive) {
@@ -189,6 +274,10 @@
       alive = false;
       lastScroll = viewer?.getScrollTop() ?? 0;
       lastScrollKey = key;
+      // 沒存的內容留在 drafts，切分頁回來還在
+      if (editor?.isDirty()) drafts.set(key, editor.getText());
+      editor = null;
+      dirty = false;
       viewer?.destroy();
       element.replaceChildren();
     };
@@ -227,6 +316,62 @@
   /** `file` 分頁右邊有東西可看（沒有就是純清單：目錄樹佔滿整個寬度） */
   const fileOpen = $derived(kind === "file" && !!rightPane.file);
 
+  /** 編輯模式的 key（分頁 + 路徑）：同一頁換檔就是另一份草稿 */
+  const editKey = $derived(`${active?.id ?? ""}|${rightPane.file?.path ?? ""}`);
+  /**
+   * 什麼可以編輯：工作區裡、沒有被 2 MB 切過的一般檔案。
+   * 外部檔不給改 —— 那那些是 agent 這輪讀到的依賴原始碼，改了它下次裝回來就被盖掉。
+   */
+  const canEdit = $derived(
+    kind === "file" && !!rightPane.file && !rightPane.file.external && !rightPane.file.truncated,
+  );
+  const wantEdit = $derived(canEdit && editKeys.has(editKey));
+
+  /** 把編輯器裡的內容寫回去（Ctrl+S、存檔鈕、連點也只跑一個） */
+  async function saveFile(): Promise<void> {
+    const current = editor;
+    const file = rightPane.file;
+    if (!current || !file || saving) return;
+    const workspace = rpc.cwd ?? settings.workspace;
+    if (!workspace) return;
+    saving = true;
+    try {
+      const text = current.getText();
+      await invoke("write_workspace_file", { workspace, path: file.path, text });
+      current.markSaved();
+      drafts.delete(editKey);
+      dirty = false;
+      rightPane.markFileSaved(file.path, text);
+      toasts.show(`已儲存 ${file.path}`);
+    } catch (reason) {
+      toasts.show(reason instanceof Error ? reason.message : String(reason), "error");
+    } finally {
+      saving = false;
+    }
+  }
+
+  /** 編輯／檢視切換；帶著未存的修改要關編輯模式先問一下 */
+  function toggleEdit(): void {
+    const key = editKey;
+    const next = new Set(editKeys);
+    if (next.has(key)) {
+      if (dirty && !window.confirm("這個檔還有沒存的修改，切回檢視就丟掉了。確定？")) return;
+      next.delete(key);
+      drafts.delete(key);
+    } else {
+      next.add(key);
+    }
+    editKeys = next;
+  }
+
+  /** 視窗層級的 Ctrl/Cmd+S：焦點不在編輯器裡（例如剛點完目錄樹）也能存 */
+  function onWindowKeydown(event: KeyboardEvent): void {
+    if (event.key.toLowerCase() !== "s" || !(event.ctrlKey || event.metaKey)) return;
+    if (!wantEdit || !dirty || saving) return;
+    event.preventDefault();
+    void saveFile();
+  }
+
   function closeTab(event: MouseEvent, tab: PaneTab): void {
     event.stopPropagation();
     rightPane.closeTab(tab.id);
@@ -244,6 +389,8 @@
 </script>
 
 <!-- 右欄：分頁列 ＋ 文件／diff／瀏覽器／變更／Git（ADR-0010、ADR-0012） -->
+<svelte:window onkeydown={onWindowKeydown} />
+
 <aside
   class="relative flex min-h-0 min-w-0 flex-col bg-card text-card-foreground {overlay
     ? 'h-full w-full border-0'
@@ -316,6 +463,24 @@
       onclick={() => rightPane.openHome()}
     >
       <SquarePlus class="size-3.5" />
+    </button>
+    <button
+      type="button"
+      class="shrink-0 rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40"
+      title="重開剛剛關掉的分頁"
+      disabled={!rightPane.canReopen}
+      onclick={() => rightPane.reopenLast()}
+    >
+      <Undo2 class="size-3.5" />
+    </button>
+    <button
+      type="button"
+      class="shrink-0 rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40"
+      title="關掉所有分頁（留一個空白分頁）"
+      disabled={rightPane.tabs.length <= 1}
+      onclick={() => rightPane.closeAll()}
+    >
+      <CircleX class="size-3.5" />
     </button>
 
     {#if kind === "diff" && rightPane.active?.path}
@@ -432,9 +597,38 @@
         </span>
       {/if}
       {#if kind === "file" && rightPane.file}
-        <span class="ml-auto shrink-0 text-muted-foreground">
-          {rightPane.file.lines} 行 · {formatBytes(rightPane.file.size)}
-        </span>
+        <div class="ml-auto flex shrink-0 items-center gap-1.5">
+          {#if canEdit}
+            <button
+              type="button"
+              class="flex items-center gap-0.5 rounded px-1 py-0.5 text-[10px] transition-colors {editing
+                ? 'bg-muted text-foreground'
+                : 'text-muted-foreground hover:bg-muted hover:text-foreground'}"
+              aria-pressed={editing}
+              title={editing ? "切回唯讀檢視（有未存的修改會先問）" : "直接改這個檔（Ctrl+S 儲存）"}
+              onclick={toggleEdit}
+            >
+              <Pencil class="size-2.5" />
+              {editing ? "編輯中" : "編輯"}
+            </button>
+          {/if}
+          {#if wantEdit && dirty}
+            <span class="size-1.5 rounded-full bg-amber-500" title="有還沒存回去的修改"></span>
+            <button
+              type="button"
+              class="flex items-center gap-0.5 rounded bg-primary px-1 py-0.5 text-[10px] text-primary-foreground transition-opacity disabled:opacity-50"
+              title="寫回磁碟（Ctrl+S）"
+              disabled={saving}
+              onclick={() => void saveFile()}
+            >
+              <Save class="size-2.5" />
+              {saving ? "存檔中" : "儲存"}
+            </button>
+          {/if}
+          <span class="text-muted-foreground">
+            {rightPane.file.lines} 行 · {formatBytes(rightPane.file.size)}
+          </span>
+        </div>
       {:else if kind === "diff" && rightPane.diff}
         <div class="ml-auto flex shrink-0 items-center gap-2">
           {#if rightPane.diff.origin === "commit"}
@@ -475,6 +669,22 @@
           {/if}
         </div>
       {/if}
+    </div>
+  {/if}
+
+  {#if kind === "browser" && devServerDown}
+    <div
+      class="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-destructive/40 bg-destructive/5 px-3 py-1.5 text-xs text-destructive"
+    >
+      <span class="min-w-0 truncate">dev server 連不上（{rightPane.remoteUrl}）—— 它回來就自動重新載入</span>
+      <button
+        type="button"
+        class="ml-auto shrink-0 rounded border border-destructive/40 px-1.5 py-0.5 transition-colors hover:bg-destructive/10"
+        title="現在再探一次"
+        onclick={() => void rightPane.openRemote(rightPane.remoteUrl ?? "", { record: false })}
+      >
+        馬上重試
+      </button>
     </div>
   {/if}
 
@@ -520,7 +730,7 @@
 
   <div class="flex min-h-0 min-w-0 flex-1">
     {#if kind === "file" && !rightPane.file?.external}
-      <!-- 工作區檔案總管：左邊目錄樹（沒在預覽時佔滿）、右邊唯讀檢視器 -->
+      <!-- 工作區檔案總管：左邊目錄樹（沒在預覽時佔滿）、右邊檢視器（可切編輯） -->
       <!-- 外部檔案沒有目錄樹可畫（它不在工作區裡），直接整塊給檢視器 -->
       <FileExplorer path={rightPane.active?.path ?? ""} compact={fileOpen} onopen={openInThisTab} />
     {/if}

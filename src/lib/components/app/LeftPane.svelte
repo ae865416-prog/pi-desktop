@@ -1,15 +1,18 @@
 <script lang="ts">
   import { open } from "@tauri-apps/plugin-dialog";
   import FolderOpen from "@lucide/svelte/icons/folder-open";
+  import ListChecks from "@lucide/svelte/icons/list-checks";
   import PanelLeftClose from "@lucide/svelte/icons/panel-left-close";
   import Pencil from "@lucide/svelte/icons/pencil";
   import Play from "@lucide/svelte/icons/play";
   import RefreshCw from "@lucide/svelte/icons/refresh-cw";
+  import Search from "@lucide/svelte/icons/search";
   import ShieldAlert from "@lucide/svelte/icons/shield-alert";
   import ShieldCheck from "@lucide/svelte/icons/shield-check";
   import ShieldQuestion from "@lucide/svelte/icons/shield-question";
   import Square from "@lucide/svelte/icons/square";
   import Trash2 from "@lucide/svelte/icons/trash-2";
+  import Check from "@lucide/svelte/icons/check";
   import { Button } from "$lib/components/ui/button/index.js";
   import {
     Dialog,
@@ -38,6 +41,95 @@
   let pendingDelete = $state<PiSession | null>(null);
   let deleteBusy = $state(false);
   let deleteError = $state<string | null>(null);
+  /** 會話清單的搜尋字（比標題、id、cwd） */
+  let sessionQuery = $state("");
+  /** 多選刪除模式：勾選後一次丟回收桶 */
+  let selectMode = $state(false);
+  let picked = $state<string[]>([]);
+  let batchBusy = $state(false);
+  let batchError = $state<string | null>(null);
+  let confirmBatch = $state(false);
+
+  /** 篩過的會話（新到舊已經由 Rust 排好） */
+  const filteredSessions = $derived.by(() => {
+    const query = sessionQuery.trim().toLowerCase();
+    if (!query) return rpc.sessions;
+    return rpc.sessions.filter(
+      (session) =>
+        session.title.toLowerCase().includes(query) ||
+        session.id.toLowerCase().includes(query) ||
+        session.cwd.toLowerCase().includes(query),
+    );
+  });
+
+  /**
+   * 依更新時間分組：今天／昨天／本週／本月／更早。
+   * 一兩百筆平鋪在一起根本找不到人，分組之後「上周那個」至少有個方向。
+   */
+  const sessionGroups = $derived.by(() => {
+    const day = 24 * 60 * 60 * 1000;
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const buckets: { label: string; items: PiSession[] }[] = [
+      { label: "今天", items: [] },
+      { label: "昨天", items: [] },
+      { label: "本週", items: [] },
+      { label: "本月", items: [] },
+      { label: "更早", items: [] },
+    ];
+    for (const session of filteredSessions) {
+      const ms = session.updated_ms;
+      if (ms >= startOfToday) buckets[0]?.items.push(session);
+      else if (ms >= startOfToday - day) buckets[1]?.items.push(session);
+      else if (ms >= startOfToday - 7 * day) buckets[2]?.items.push(session);
+      else if (ms >= startOfToday - 31 * day) buckets[3]?.items.push(session);
+      else buckets[4]?.items.push(session);
+    }
+    return buckets.filter((bucket) => bucket.items.length > 0);
+  });
+
+  function isPicked(path: string): boolean {
+    return picked.includes(path);
+  }
+
+  function togglePicked(path: string): void {
+    picked = isPicked(path) ? picked.filter((item) => item !== path) : [...picked, path];
+  }
+
+  function setSelectMode(next: boolean): void {
+    selectMode = next;
+    picked = [];
+    batchError = null;
+  }
+
+  /** 只選目前篩出來、還在畫面上的（不然「全選」會選到搜尋框外面的） */
+  function pickAllVisible(): void {
+    const visible = filteredSessions.map((session) => session.path);
+    picked = picked.length === visible.length ? [] : visible;
+  }
+
+  async function confirmBatchDelete(): Promise<void> {
+    const targets = rpc.sessions.filter((session) => picked.includes(session.path));
+    if (targets.length === 0) {
+      confirmBatch = false;
+      return;
+    }
+    batchBusy = true;
+    batchError = null;
+    try {
+      const result = await rpc.deleteSessions(targets);
+      if (result.errors.length) batchError = result.errors.join("；");
+      else {
+        confirmBatch = false;
+        setSelectMode(false);
+      }
+      picked = picked.filter((path) => rpc.sessions.some((session) => session.path === path));
+    } catch (e) {
+      batchError = e instanceof Error ? e.message : String(e);
+    } finally {
+      batchBusy = false;
+    }
+  }
   /** 專案信任詢問（ADR-0009：每個資料夾問一次，答案進 state.json） */
   let trustOpen = $state(false);
   let trustBusy = $state(false);
@@ -319,21 +411,36 @@
     </div>
 
     <div class="rounded-lg border border-sidebar-border p-2 text-xs">
-      <div class="flex items-center justify-between">
+      <div class="flex items-center justify-between gap-1">
         <span class="font-medium">會話</span>
-        <button
-          type="button"
-          class="flex items-center gap-1 rounded p-0.5 text-muted-foreground hover:text-foreground disabled:opacity-50"
-          aria-label="重新整理會話清單"
-          title="重掃這個路徑下的 pi 會話"
-          disabled={rpc.sessionsLoading}
-          onclick={() => void rpc.loadSessions()}
-        >
-          {#if rpc.sessions.length}
-            <span class="text-[10px]">{rpc.sessions.length}</span>
-          {/if}
-          <RefreshCw class="size-3 {rpc.sessionsLoading ? 'animate-spin' : ''}" />
-        </button>
+        <div class="flex items-center gap-1">
+          <button
+            type="button"
+            class="rounded p-0.5 transition-colors hover:bg-sidebar-accent {selectMode
+              ? 'text-foreground'
+              : 'text-muted-foreground hover:text-foreground'}"
+            aria-label={selectMode ? "結束多選" : "多選刪除會話"}
+            aria-pressed={selectMode}
+            title="多選刪除（一次挑好幾筆丟回收桶）"
+            disabled={rpc.sessions.length === 0}
+            onclick={() => setSelectMode(!selectMode)}
+          >
+            <ListChecks class="size-3" />
+          </button>
+          <button
+            type="button"
+            class="flex items-center gap-1 rounded p-0.5 text-muted-foreground hover:text-foreground disabled:opacity-50"
+            aria-label="重新整理會話清單"
+            title="重掃這個路徑下的 pi 會話"
+            disabled={rpc.sessionsLoading}
+            onclick={() => void rpc.loadSessions()}
+          >
+            {#if rpc.sessions.length}
+              <span class="text-[10px]">{rpc.sessions.length}</span>
+            {/if}
+            <RefreshCw class="size-3 {rpc.sessionsLoading ? 'animate-spin' : ''}" />
+          </button>
+        </div>
       </div>
       {#if rpc.sessionsError}
         <div class="mt-1 break-words text-destructive">{rpc.sessionsError}</div>
@@ -344,72 +451,147 @@
       {:else if rpc.sessions.length === 0}
         <div class="mt-1 text-muted-foreground">這個路徑還沒有 pi 會話</div>
       {:else}
-        <div class="mt-1 max-h-52 space-y-0.5 overflow-y-auto">
-          {#each rpc.sessions as session (session.path)}
-            {#if renaming === session.path}
-              <input
-                class="w-full rounded border border-sidebar-border bg-background px-1 py-0.5 text-xs text-foreground outline-none focus:border-ring"
-                bind:value={draftName}
-                use:autofocus
-                maxlength="80"
-                aria-label="會話名稱"
-                onkeydown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    void commitRename(session);
-                  } else if (event.key === "Escape") {
-                    event.preventDefault();
-                    cancelRename();
-                  }
-                }}
-                onblur={() => void commitRename(session)}
-              />
-            {:else}
+        <!-- 搜尋：一兩百筆平鋪太難找，打幾個字就篩 -->
+        {#if rpc.sessions.length > 3}
+          <div class="relative mt-1">
+            <Search class="pointer-events-none absolute top-1/2 left-1 size-3 -translate-y-1/2 text-muted-foreground/60" />
+            <input
+              bind:value={sessionQuery}
+              class="w-full rounded border border-sidebar-border bg-background py-0.5 pr-1 pl-5 text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-ring"
+              placeholder="找會話（標題／id／路徑）"
+              aria-label="搜尋會話"
+              spellcheck="false"
+              onkeydown={(event) => {
+                if (event.key === "Escape") sessionQuery = "";
+              }}
+            />
+          </div>
+        {/if}
+        {#if filteredSessions.length === 0}
+          <div class="mt-1 text-muted-foreground">沒有符合「{sessionQuery}」的會話</div>
+        {:else}
+          <div class="mt-1 max-h-52 space-y-0.5 overflow-y-auto">
+            {#each sessionGroups as group (group.label)}
               <div
-                class="group flex w-full items-center gap-1 rounded hover:bg-sidebar-accent {session.path ===
-                rpc.sessionPath
-                  ? 'text-foreground'
-                  : 'text-muted-foreground'}"
+                class="sticky top-0 z-1 bg-sidebar px-1 pt-1 pb-0.5 text-[10px] font-medium text-muted-foreground/70"
               >
-                <button
-                  type="button"
-                  class="flex min-w-0 flex-1 items-baseline gap-1.5 px-1 py-0.5 text-left"
-                  aria-label={`接續會話 ${session.title}`}
-                  title={`${session.path}\n${session.cwd}`}
-                  disabled={busy}
-                  onclick={() => void resumeSession(session.path)}
-                >
-                  <span class="truncate">{session.title || session.id.slice(0, 8)}</span>
-                  <span class="ml-auto shrink-0 text-[10px] opacity-70">
-                    {relativeTime(session.updated_ms)}
-                  </span>
-                </button>
-                <div
-                  class="flex shrink-0 items-center opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
-                >
-                  <button
-                    type="button"
-                    class="rounded p-0.5 text-muted-foreground hover:bg-background hover:text-foreground"
-                    aria-label={`改名 ${session.title}`}
-                    title="改名"
-                    onclick={() => startRename(session)}
-                  >
-                    <Pencil class="size-3" />
-                  </button>
-                  <button
-                    type="button"
-                    class="rounded p-0.5 text-muted-foreground hover:bg-background hover:text-destructive"
-                    aria-label={`刪除 ${session.title}`}
-                    title="刪除（丟資源回收桶）"
-                    onclick={() => askDelete(session)}
-                  >
-                    <Trash2 class="size-3" />
-                  </button>
-                </div>
+                {group.label}
               </div>
-            {/if}
-          {/each}
-        </div>
+              {#each group.items as session (session.path)}
+                {#if renaming === session.path}
+                  <input
+                    class="w-full rounded border border-sidebar-border bg-background px-1 py-0.5 text-xs text-foreground outline-none focus:border-ring"
+                    bind:value={draftName}
+                    use:autofocus
+                    maxlength="80"
+                    aria-label="會話名稱"
+                    onkeydown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        void commitRename(session);
+                      } else if (event.key === "Escape") {
+                        event.preventDefault();
+                        cancelRename();
+                      }
+                    }}
+                    onblur={() => void commitRename(session)}
+                  />
+                {:else}
+                  <div
+                    class="group flex w-full items-center gap-1 rounded hover:bg-sidebar-accent {isPicked(
+                      session.path,
+                    )
+                      ? 'bg-sidebar-accent text-foreground'
+                      : session.path === rpc.sessionPath
+                        ? 'text-foreground'
+                        : 'text-muted-foreground'}"
+                  >
+                    {#if selectMode}
+                      <button
+                        type="button"
+                        class="ml-0.5 grid size-3.5 shrink-0 place-items-center rounded border transition-colors {isPicked(
+                          session.path,
+                        )
+                          ? 'border-primary bg-primary text-primary-foreground'
+                          : 'border-sidebar-border'}"
+                        role="checkbox"
+                        aria-checked={isPicked(session.path)}
+                        aria-label={`選取 ${session.title}`}
+                        onclick={() => togglePicked(session.path)}
+                      >
+                        {#if isPicked(session.path)}
+                          <Check class="size-2.5" />
+                        {/if}
+                      </button>
+                    {/if}
+                    <button
+                      type="button"
+                      class="flex min-w-0 flex-1 items-baseline gap-1.5 px-1 py-0.5 text-left"
+                      aria-label={selectMode ? `選取會話 ${session.title}` : `接續會話 ${session.title}`}
+                      title={`${session.path}\n${session.cwd}`}
+                      disabled={busy}
+                      onclick={() =>
+                        selectMode ? togglePicked(session.path) : void resumeSession(session.path)}
+                    >
+                      <span class="truncate">{session.title || session.id.slice(0, 8)}</span>
+                      <span class="ml-auto shrink-0 text-[10px] opacity-70">
+                        {relativeTime(session.updated_ms)}
+                      </span>
+                    </button>
+                    {#if !selectMode}
+                      <div
+                        class="flex shrink-0 items-center opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
+                      >
+                        <button
+                          type="button"
+                          class="rounded p-0.5 text-muted-foreground hover:bg-background hover:text-foreground"
+                          aria-label={`改名 ${session.title}`}
+                          title="改名"
+                          onclick={() => startRename(session)}
+                        >
+                          <Pencil class="size-3" />
+                        </button>
+                        <button
+                          type="button"
+                          class="rounded p-0.5 text-muted-foreground hover:bg-background hover:text-destructive"
+                          aria-label={`刪除 ${session.title}`}
+                          title="刪除（丟資源回收桶）"
+                          onclick={() => askDelete(session)}
+                        >
+                          <Trash2 class="size-3" />
+                        </button>
+                      </div>
+                    {/if}
+                  </div>
+                {/if}
+              {/each}
+            {/each}
+          </div>
+        {/if}
+        {#if selectMode}
+          <div class="mt-1 flex items-center gap-1 border-t border-sidebar-border pt-1">
+            <button
+              type="button"
+              class="rounded px-1 py-0.5 text-[10px] text-muted-foreground hover:text-foreground"
+              onclick={pickAllVisible}
+            >
+              {picked.length === filteredSessions.length ? "取消全選" : "全選"}
+            </button>
+            <span class="text-[10px] text-muted-foreground">已選 {picked.length}</span>
+            <Button
+              variant="destructive"
+              size="sm"
+              class="ml-auto h-6 px-2 text-[10px]"
+              disabled={picked.length === 0 || batchBusy}
+              onclick={() => {
+                batchError = null;
+                confirmBatch = true;
+              }}
+            >
+              刪除
+            </Button>
+          </div>
+        {/if}
       {/if}
     </div>
 
@@ -562,6 +744,54 @@
           onclick={() => void confirmDelete()}
         >
           {deleteBusy ? "丟回收桶…" : "刪除"}
+        </Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
+
+  <!-- 多選刪除的二次確認：一次丟好幾筆時把清單列出來，不要按了才發現選錯 -->
+  <Dialog
+    open={confirmBatch}
+    onOpenChange={(next) => {
+      if (!batchBusy) confirmBatch = next;
+    }}
+  >
+    <DialogContent class="max-w-md">
+      <DialogHeader>
+        <DialogTitle>刪除 {picked.length} 個會話？</DialogTitle>
+        <DialogDescription>
+          全部丟到系統資源回收桶，之後還撈得回來。現在正在聊的那個如果在裡面，會先幫你開一個新的。
+        </DialogDescription>
+      </DialogHeader>
+      <div class="max-h-48 space-y-0.5 overflow-y-auto rounded-lg border p-2 text-xs">
+        {#each rpc.sessions.filter((session) => isPicked(session.path)) as session (session.path)}
+          <div class="flex items-baseline gap-1.5">
+            <span class="min-w-0 truncate">{session.title || session.id.slice(0, 8)}</span>
+            <span class="ml-auto shrink-0 text-[10px] text-muted-foreground">
+              {relativeTime(session.updated_ms)}
+            </span>
+          </div>
+        {/each}
+      </div>
+      {#if batchError}
+        <div class="break-words text-xs text-destructive">{batchError}</div>
+      {/if}
+      <DialogFooter>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={batchBusy}
+          onclick={() => (confirmBatch = false)}
+        >
+          取消
+        </Button>
+        <Button
+          variant="destructive"
+          size="sm"
+          disabled={batchBusy}
+          onclick={() => void confirmBatchDelete()}
+        >
+          {batchBusy ? "丟回收桶…" : `刪除 ${picked.length} 筆`}
         </Button>
       </DialogFooter>
     </DialogContent>

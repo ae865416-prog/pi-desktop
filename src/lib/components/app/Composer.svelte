@@ -49,7 +49,6 @@
   const clientCommands: SlashCommand[] = [
     { name: "compact", description: "壓縮上下文，可接補充指示", source: "client" },
     { name: "new", description: "開一個新會話", source: "client" },
-    { name: "stop", description: "中止目前這一轪", source: "client" },
     { name: "name", description: "命名目前會話（/name 名稱）", source: "client" },
     { name: "reload", description: "重載 extension／skill／設定（重開 pi 接續同一個會話）", source: "client" },
   ];
@@ -118,7 +117,6 @@
       if (clientCommands.some((command) => command.name === name)) {
         if (name === "compact") await rpc.compact(rest || undefined);
         else if (name === "new") await rpc.newSession();
-        else if (name === "stop") await rpc.stopRun();
         else if (name === "name") await rpc.nameSession(rest);
         else if (name === "reload") await rpc.reloadRuntime();
         return;

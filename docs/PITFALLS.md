@@ -40,6 +40,8 @@
 - **元件整個不見（右欄消失）很可能不是程式碼問題，是 dev server 的 transform 卡住**：症狀是 `settings.rightPaneOpen === true`、`aria-pressed` 也 true、但 DOM 完全没有那個 `<aside>`，而且**console 零錯誤、`svelte-check` 0 error、`cargo test` 也綠**。因為 vite 把那個模組編成了空元件（已実測：`RightPane.svelte` 只剩 947 bytes，`function RightPane($$anchor, $$props) { $.push(...); return $.pop($$exports); }`，連 script 都沒有），根因是檔案寫入時 watcher 沒收到變更，模組圖留著壞掉的舊 transform。一道命令就能定性：`curl -s http://localhost:1420/src/lib/components/app/RightPane.svelte | wc -c`（正常 100KB 上下，壞掉只有幾百 bytes）。解法就是對那個檔 `touch` 一下讓它重編（或重啟 dev server），然後再看瀏覽器。**不要先懷疑元件邏輯或 Svelte 響應性**，先 curl 那個模組。
 - **驗元件用 CDP 比開實機快**：`chrome --headless=new --remote-debugging-port=9223 --user-data-dir=/c/tmp/cdp-profile http://localhost:1420/` 起來後，`node tmp/probe2.mjs <width> <height> "<js>"`（可選截圖）在頁面裡跑 JS ＋量寬高，`tmp/probe3.mjs <width> "<js>"` 會 `Page.reload` 並收 console／exception，`tmp/probe4.mjs` 用 `Page.addScriptToEvaluateOnNewDocument` 攔「載入階段」的錯誤。注意 `Emulation.setDeviceMetricsOverride` 換寬度會觸發真的 resize，正好能驗斷點（`< 820px` 兩側欄變 Sheet 抽屜）。
 
+- **`localhost` 會先解出 `::1`，dev server 只聽 `127.0.0.1`**：`probe_local_url` 以前只拿 `to_socket_addrs().next()` 那個位址去連，vite／python 只綁 v4 時就誤報「連不上」（而且吃到 1.2 秒 timeout）。現在全部解析位址都試一輪、單次 700ms。同類坑：WebView2 裡的 iframe 走的是同一套解析，只綁 `::` 的 server 反過來也會讓預覽空白。
+
 ## 想看 UI 的狀態
 
 - **不用開 Tauri 也能驗元件**：`npm run dev` 起來後，在專案根目錄丟一個 `tmp-*.svelte` ＋ `tmp-*.html`（`mount(Comp, { target })`），`chrome --headless=new --dump-dom http://localhost:1420/tmp-x.html` 抓 DOM（驗 bits-ui 浮層有沒有 portal 出來、class 對不對）、`--screenshot=/tmp/x.png --window-size=260,140` 抓版型（驗列項會不會被擠爆）。UI 事故（`ContextMenu` 沒彈、`+N −M` 排版歪）先這樣查，比開實機快。用完記得刪暫存檔，不然 `svelte-check` 會去掃它。

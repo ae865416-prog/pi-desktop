@@ -283,25 +283,30 @@ pub fn probe_local_url(url: String) -> Result<ProbeReport, String> {
 
     let (scheme, host, port) = parse_local_url(&url)?;
     let target = format!("{host}:{port}");
-    let address = target
+    // `localhost` 常常同時解出 `::1` 和 `127.0.0.1`，dev server 只聽其中一邊。
+    // 只看第一個位址的話（vite 聽 v4、解析先給 v6）就會誤報「連不上」，所以全部都試。
+    let addresses: Vec<_> = target
         .to_socket_addrs()
         .map_err(|e| format!("網址解析失敗：{target}（{e}）"))?
-        .next();
-    let report = match address {
-        Some(address) => match std::net::TcpStream::connect_timeout(
-            &address,
-            std::time::Duration::from_millis(1200),
-        ) {
-            Ok(_) => ProbeReport {
-                reachable: true,
-                message: format!("{scheme}://{host}:{port} 有服務在聽"),
-            },
-            Err(error) => ProbeReport {
-                reachable: false,
-                message: format!(
-                    "{scheme}://{host}:{port} 連不上：{error}（dev server 還沒起來？）"
-                ),
-            },
+        .collect();
+    let mut last_error = None;
+    for address in &addresses {
+        match std::net::TcpStream::connect_timeout(address, std::time::Duration::from_millis(700)) {
+            Ok(_) => {
+                #[cfg(debug_assertions)]
+                crate::logln!("[preview] probe {url} → {address} 有服務在聽");
+                return Ok(ProbeReport {
+                    reachable: true,
+                    message: format!("{scheme}://{host}:{port} 有服務在聽"),
+                });
+            }
+            Err(error) => last_error = Some(error),
+        }
+    }
+    let report = match last_error {
+        Some(error) => ProbeReport {
+            reachable: false,
+            message: format!("{scheme}://{host}:{port} 連不上：{error}（dev server 還沒起來？）"),
         },
         None => ProbeReport {
             reachable: false,
@@ -311,6 +316,17 @@ pub fn probe_local_url(url: String) -> Result<ProbeReport, String> {
     #[cfg(debug_assertions)]
     crate::logln!("[preview] probe {url} → {}", report.message);
     Ok(report)
+}
+
+/// 跟 `probe_local_url` 一模一樣，只是丟到 blocking pool。
+///
+/// 右欄的 dev server 監看是「每兩秒探一次」，連不上的時候那條 TCP 要等 1.2 秒才回來；
+/// 同步 command 跑在 IPC 的執行緒上，輪詢時會一直卡著，所以輪詢走這條 async 版。
+#[tauri::command]
+pub async fn probe_local_url_async(url: String) -> Result<ProbeReport, String> {
+    tauri::async_runtime::spawn_blocking(move || probe_local_url(url))
+        .await
+        .map_err(|e| format!("探測執行緒掛了：{e}"))?
 }
 
 /// 把請求路徑拆成「工作區」與「工作區內相對路徑」

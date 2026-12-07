@@ -25,7 +25,7 @@
   const launchers: Launcher[] = [
     {
       label: "檔案",
-      desc: "工作區檔案總管：目錄樹＋唯讀預覽",
+      desc: "工作區檔案總管：目錄樹＋語法高亮檢視（可按編輯直接改、Ctrl+S 存）",
       icon: FileText,
       action: () => rightPane.openTab("file"),
     },

@@ -6,8 +6,9 @@
  */
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { MergeView } from "@codemirror/merge";
+import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { EditorState, type Extension } from "@codemirror/state";
-import { EditorView, lineNumbers } from "@codemirror/view";
+import { EditorView, keymap, lineNumbers } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import { languageExtension } from "$lib/diff.js";
 
@@ -83,6 +84,25 @@ const readOnlyExtensions = [
   theme,
 ];
 
+/**
+ * 編輯模式的局部覆蓋：上面那顆 `theme` 把游標藏起來（唯讀不需要），
+ * 這裡在後面接一顆把 caret 還回來；同特異度時後面那組勝出。
+ */
+const editTheme = EditorView.theme(
+  {
+    ".cm-content": { caretColor: "var(--foreground)", padding: "0.5rem 0" },
+    ".cm-cursor, .cm-dropCursor": {
+      display: "block",
+      borderLeftColor: "var(--foreground)",
+      borderLeftWidth: "2px",
+    },
+    "&.cm-focused .cm-selectionBackground, .cm-selectionBackground": {
+      backgroundColor: "color-mix(in oklab, var(--accent) 70%, transparent)",
+    },
+  },
+  { dark: true },
+);
+
 export type MountedViewer = {
   destroy(): void;
   /** 目前捲到哪（重新掛載時要還原；diff 切換單欄／並排會重掛） */
@@ -141,9 +161,92 @@ function newView(parent: HTMLElement, text: string, language: Extension[]): Moun
   };
 }
 
+/** 可編輯的檢視器（右欄「編輯」模式）：多了 history、編輯 keymap 與變更回報 */
+export type MountedEditor = MountedViewer & {
+  getText(): string;
+  isDirty(): boolean;
+  /** 把「已儲存」的內容換成現在這份（存檔成功後呼叫） */
+  markSaved(): void;
+  focus(): void;
+};
+
+/**
+ * 編輯模式。
+ *
+ * `onsave` 綁在 Mod-s（Ctrl/Cmd+S）—— 不接 `beforeunload` 那套，
+ * 「有沒有存」讓 UI 自己顯示髒點，存檔動作永遠是使用者按下去才算。
+ * 傳進來的 `changed` 只在「髒／不髒」翻轉時叫一次，不逐字回呼，
+ * 不然每敲一鍵就更新一次 Svelte state，大檔會卡。
+ */
+export async function mountEditor(
+  parent: HTMLElement,
+  path: string,
+  text: string,
+  changed: (dirty: boolean) => void,
+  onsave: () => void,
+): Promise<MountedEditor> {
+  const language = await languageExtension(path);
+  let saved = text;
+  let wasDirty = false;
+  const view = new EditorView({
+    parent,
+    state: EditorState.create({
+      doc: text,
+      extensions: [
+        lineNumbers(),
+        syntaxHighlighting(highlight),
+        theme,
+        editTheme,
+        EditorView.lineWrapping,
+        history(),
+        keymap.of([
+          {
+            key: "Mod-s",
+            preventDefault: true,
+            run: () => {
+              onsave();
+              return true;
+            },
+          },
+          indentWithTab,
+          ...historyKeymap,
+          ...defaultKeymap,
+        ]),
+        EditorView.updateListener.of((update) => {
+          if (!update.docChanged) return;
+          const dirty = update.state.doc.toString() !== saved;
+          if (dirty !== wasDirty) {
+            wasDirty = dirty;
+            changed(dirty);
+          }
+        }),
+        ...language,
+      ],
+    }),
+  });
+  return {
+    destroy() {
+      view.destroy();
+    },
+    getScrollTop: () => view.scrollDOM.scrollTop,
+    setScrollTop(top) {
+      view.scrollDOM.scrollTop = top;
+    },
+    getText: () => view.state.doc.toString(),
+    isDirty: () => view.state.doc.toString() !== saved,
+    markSaved() {
+      saved = view.state.doc.toString();
+      wasDirty = false;
+      changed(false);
+    },
+    focus() {
+      view.focus();
+    },
+  };
+}
+
 /**
  * 左右並排的 diff（左舊右新）。來源是 patch 重建出來的變更區段。
- *
  * 兩邊不換行——換行會讓左右行對不齊，diff 就白看了；窄欄就自己往右捲。
  * 單欄（unified）不走這裡：那裡要雙欄行號（舊│新），CodeMirror 的 unified 檢視
  * 只有單一 gutter 做不到，所以由 `components/app/UnifiedDiff.svelte` 自己渲。
