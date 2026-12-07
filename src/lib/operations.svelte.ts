@@ -1,16 +1,35 @@
 /**
- * 本輪文件（原本的「更變」分頁）：**每一次操作一列**，不做去重。
+ * 操作紀錄 → 「變更」分頁的資料來源（ADR-0012）。
  *
- * 資料來源就是 `rpc.items` 裡的 tool 呼叫：`read` 一列、`write` 一列、`edit` 一列，
- * 同一個檔案改三次就是三列（舊版用 Map 去重會壓成一列，使用者看不到「改了什麼、
- * 什麼時候改的」）。檔案數另外算，給分頁標籤的 badge 用。
+ * 兩層：`all` 是**逐筆**操作（read／write／edit 一筆一列），`documents` 把它壓成
+ * **一檔一列**（同檔只留最新狀態與累計 Diff，read 不算），再按路徑分成
+ * `docFiles`（交接／規格文檔）與 `codeFiles`（程式碼與設定）。
+ *
+ * 資料來源就是 `rpc.items` 裡的 tool 呼叫 —— 不另外快取，因為會話重播、重新載入
+ * 靠的就是同一份。
  */
 import { patchStat } from "$lib/diff.js";
 import { rpc } from "$lib/rpc.svelte.js";
 
 export type OpKind = "read" | "write" | "edit";
-/** chips：三种逐筆篩選 ＋ 一種「這一輪交付的檔案」彙總 */
-export type OpFilter = "all" | OpKind | "doc";
+
+/** 檔案分類：交接／規格文檔（doc） vs 程式碼與設定（code） */
+export type FileCategory = "doc" | "code";
+/** 會話結束時這個檔的狀態：A＝新增、M＝修改 */
+export type FileStatus = "added" | "modified";
+
+/** 算文檔的副檔名（不分大小寫） */
+const DOC_EXTENSIONS = [".md", ".mdx", ".txt", ".rst"];
+/** 走路徑／檔名的關鍵字（不分大小寫） */
+const DOC_KEYWORDS = ["docs/", "specs/", "plans/", "handover", "spec", "architecture"];
+
+/** 這個檔算文檔還是程式碼：先看副檔名，再看路徑關鍵字，其餘一律程式碼（含設定檔） */
+export function categorizePath(path: string): FileCategory {
+  const normalized = path.replace(/\\/g, "/").toLowerCase();
+  if (DOC_EXTENSIONS.some((ext) => normalized.endsWith(ext))) return "doc";
+  if (DOC_KEYWORDS.some((keyword) => normalized.includes(keyword))) return "doc";
+  return "code";
+}
 
 export type Operation = {
   /** `item.id` ＋ 多路徑時的序號（同一次工具呼叫讀三個檔＝三筆） */
@@ -35,17 +54,22 @@ export type Operation = {
   state: "running" | "done" | "error";
 };
 
-/** 一輪下來「交付」的檔案（同一檔的多次 write／edit 壓成一筆） */
+/** 一輪下來「交付」的檔案（同一檔多次 write／edit 壓成一筆，只留最新狀態＋累計 Diff） */
 export type DocEntry = {
   path: string;
-  /** 這一輪有整份寫入過（視為新交付的檔） */
-  created: boolean;
+  /** doc＝交接／規格文檔，code＝程式碼與設定 */
+  category: FileCategory;
+  /** added＝這一輪才建檔，modified＝本來的檔被改 */
+  status: FileStatus;
+  /** 累計新增行數 */
   added: number;
+  /** 累計刪除行數 */
   removed: number;
   /** 這個檔被寫／改幾次（讀不算） */
   edits: number;
-  /** 最近一次的 patch（點列直接開 diff 分頁） */
+  /** 最近一次的 patch（內文還沒載回來前先用它畫 diff） */
   patch?: string;
+  /** 最近一次動它的時間（ms） */
   at: number | null;
 };
 
@@ -128,7 +152,7 @@ class OperationsStore {
     return out.reverse();
   }
 
-  /** 篩選 chips 的數字（全部／寫入／編輯／讀取是筆數，「編輯文件」是檔案數） */
+  /** 篩選 chips 的數字（全部／寫入／編輯／讀取都是筆數） */
   get counts(): Record<OpKind | "all", number> {
     const counts: Record<OpKind | "all", number> = { all: 0, write: 0, edit: 0, read: 0 };
     for (const op of this.all) {
@@ -138,28 +162,28 @@ class OperationsStore {
     return counts;
   }
 
-  /** 動過的**檔案**數（分頁標籤 badge 用；跟操作筆數是兩件事） */
+  /** 動過的**檔案**數（跟操作筆數是兩件事） */
   get fileCount(): number {
     return new Set(this.all.map((op) => op.path)).size;
   }
 
   /**
-   * 「編輯文件」那一欄：這一輪**交付**的檔案（寫入／編輯過的，讀取不算），
-   * 同一檔多次操作壓成一筆。
-   * 數字規則：有整份寫入過的檔 = 寫入行數（新交付），否則 = 該檔所有 edit 的 ± 總和。
+   * 整輪會話**交付**的檔案：寫入／編輯過的才算（讀取不算），同一檔多次操作壓成一筆，
+   * 只留最新狀態（A／M）與累計 Diff。
    */
   get documents(): DocEntry[] {
-    const all = this.all;
     const map = new Map<string, DocEntry>();
-    for (const op of all) {
+    // `all` 是新的在上面：第一次遇到就是這個檔最後一次被動
+    for (const op of this.all) {
       if (op.kind === "read") continue;
       const existing = map.get(op.path);
       if (!existing) {
         map.set(op.path, {
           path: op.path,
-          created: op.kind === "write",
-          added: op.kind === "write" ? op.added : 0,
-          removed: 0,
+          category: categorizePath(op.path),
+          status: op.kind === "write" ? "added" : "modified",
+          added: op.added,
+          removed: op.removed,
           edits: 1,
           patch: op.patch,
           at: op.at,
@@ -167,21 +191,25 @@ class OperationsStore {
         continue;
       }
       existing.edits += 1;
+      existing.added += op.added;
+      existing.removed += op.removed;
+      if (op.kind === "write") existing.status = "added";
       if (!existing.patch && op.patch) existing.patch = op.patch;
-      if (op.kind === "write") {
-        // 整份寫入代表這個檔的內容就是它，前面的編輯數字就不用再疊
-        existing.created = true;
-        existing.added = Math.max(existing.added, op.added);
-        existing.removed = 0;
-      } else if (!existing.created) {
-        existing.added += op.added;
-        existing.removed += op.removed;
-      }
     }
     return [...map.values()];
   }
 
-  /** 交付檔案的總計（chips 與標題列顯示用） */
+  /** 只留文檔（交接／規格） */
+  get docFiles(): DocEntry[] {
+    return this.documents.filter((doc) => doc.category === "doc");
+  }
+
+  /** 只留程式碼與設定 */
+  get codeFiles(): DocEntry[] {
+    return this.documents.filter((doc) => doc.category === "code");
+  }
+
+  /** 交付檔案的總計 */
   get docTotals(): { files: number; added: number; removed: number } {
     let added = 0;
     let removed = 0;
@@ -191,12 +219,6 @@ class OperationsStore {
       removed += doc.removed;
     }
     return { files: docs.length, added, removed };
-  }
-
-  /** 依照 chips 篩選（"doc" 走 documents 彙總） */
-  filter(kind: OpFilter): Operation[] {
-    const all = this.all;
-    return kind === "all" || kind === "doc" ? all : all.filter((op) => op.kind === kind);
   }
 
   byId(id: string): Operation | null {

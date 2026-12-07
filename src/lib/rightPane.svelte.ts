@@ -6,7 +6,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { parseUnifiedPatch, type DiffSides } from "$lib/diff.js";
-import type { OpFilter } from "$lib/operations.svelte.js";
 import { rpc, type ChatItem } from "$lib/rpc.svelte.js";
 import { settings, type RightPaneTab } from "$lib/settings.svelte.js";
 import { revealRightPane } from "$lib/viewport.svelte.js";
@@ -76,9 +75,6 @@ export type PaneTab = {
   loading: boolean;
   error: string | null;
 
-  /** 本輪文件：選到的操作 id 與篩選 */
-  opId: string | null;
-  opFilter: OpFilter;
   /** Git：選到的 commit（詳情面板） */
   commit: string | null;
 };
@@ -94,7 +90,7 @@ export function tabTitle(tab: PaneTab): string {
     case "home":
       return "新分頁";
     case "ops":
-      return "本輪文件";
+      return "變更";
     case "git":
       return "Git";
     case "browser": {
@@ -134,8 +130,6 @@ function emptyTab(kind: RightPaneTab, path = ""): PaneTab {
     cursor: -1,
     loading: false,
     error: null,
-    opId: null,
-    opFilter: "all",
     commit: null,
   };
 }

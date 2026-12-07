@@ -15,7 +15,7 @@
   import X from "@lucide/svelte/icons/x";
   import { mountMerge, mountViewer, type MountedViewer } from "$lib/codemirror.js";
   import GitPanel from "$lib/components/app/GitPanel.svelte";
-  import OperationLog from "$lib/components/app/OperationLog.svelte";
+  import ChangesPane from "$lib/components/app/ChangesPane.svelte";
   import PaneLauncher from "$lib/components/app/PaneLauncher.svelte";
   import UnifiedDiff from "$lib/components/app/UnifiedDiff.svelte";
   import {
@@ -241,11 +241,11 @@
     return "";
   });
 
-  /** 空白分頁／本輪文件／Git 分頁自己有一整塊內容，不吃外層的資訊列 */
+  /** 空白分頁／變更分頁／Git 分頁自己有一整塊內容，不吃外層的資訊列 */
   const showInfoRow = $derived((kind === "file" || kind === "diff") && (!!infoTitle || kind === "diff"));
 </script>
 
-<!-- 右欄：分頁列 ＋ 文件／diff／瀏覽器／本輪文件／Git（ADR-0010） -->
+<!-- 右欄：分頁列 ＋ 文件／diff／瀏覽器／變更／Git（ADR-0010、ADR-0012） -->
 <aside
   class="relative flex min-h-0 min-w-0 flex-col bg-card text-card-foreground {overlay
     ? 'h-full w-full border-0'
@@ -297,12 +297,6 @@
             {#if tab.kind === "diff" && tab.diff?.sides.parsed}
               <span class="shrink-0 text-[10px] text-diff-add">+{tab.diff.sides.added}</span>
               <span class="shrink-0 text-[10px] text-diff-del">−{tab.diff.sides.removed}</span>
-            {:else if tab.kind === "ops" && tab.opFilter !== "all"}
-              <span class="shrink-0 text-[10px] opacity-60">{tab.opFilter === "write"
-                  ? "寫"
-                  : tab.opFilter === "edit"
-                    ? "編"
-                    : "讀"}</span>
             {/if}
           </button>
           <button
@@ -522,7 +516,7 @@
     {#if kind === "home"}
       <PaneLauncher />
     {:else if kind === "ops"}
-      <OperationLog />
+      <ChangesPane />
     {:else if kind === "git"}
       <GitPanel />
     {:else if kind === "browser"}
@@ -579,7 +573,7 @@
       </form>
     {:else if kind === "diff" && !rightPane.diff}
       <div class="p-3 text-xs leading-relaxed text-muted-foreground">
-        這是空的 diff 分頁。從左邊訊息裡的工具卡按 diff、或「本輪文件」「Git」分頁點一筆檔案，
+        這是空的 diff 分頁。從左邊訊息裡的工具卡按 diff、或「變更」「Git」分頁點一筆檔案，
         就會把變更塞進這個分頁。
       </div>
     {:else if plainPatch}

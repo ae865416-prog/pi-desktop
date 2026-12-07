@@ -40,8 +40,8 @@
       action: () => rightPane.openTab("browser"),
     },
     {
-      label: "本輪文件",
-      desc: "這次對話每一次讀寫編輯",
+      label: "變更",
+      desc: "整輪交付的檔案：文檔與程式碼",
       icon: Layers,
       action: () => rightPane.openTab("ops"),
     },
