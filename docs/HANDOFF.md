@@ -9,11 +9,12 @@
 - **對話區智慧貼底**：`MessageList.svelte` 用 `ResizeObserver` 盯內層高度（串流時訊息數不變、高度一直長，盯 `items` 會漏），`isAtBottom` 只在距離 ≤ 48px 時跟，自己造成的捲動用 `autoScrolling` 擋掉；往上翻時底部冒「回到底部」鈕；使用者自己送訊息無條件貼底。
 - 右欄分頁 `kind`：`file`（檔案總管＋唯讀檢視）／`diff`／`browser`／`ops`（變更）／`git`，上限 8 頁，狀態存 `settings.rightPaneTabs`；`file` 分頁點檔走 `rightPane.openFileInTab(id, path)`。
 - **「稍後再問」活過關程式了**：存 `settings.trustSnoozed`（localStorage，按路徑比、忽略大小寫與分隔符），彈窗條件多一條 `settings.isTrustSnoozed(cwd)`；真的答了才 `clearTrustSnooze()`。實機驗過：跳過後重載不再彈、換資料夾照彈、答完徽章變「已信任專案資源」。
+- **交接那兩項實機驗完了**：上下文明細三格合得起來（系統 ~3.6k／工具 ~9.2k／對話差額 ~5.2k，總和 18.0k ≈ pi 回報 18.1k，視窗 1M），速度 30～53 tok/s 不再跳幾萬。刪檔情境在臨時 git repo 驗：「改既有檔後刪掉」清單冒紅 `D`、點下去全紅 diff（`1 - one`／`2 - two`／`3 - three`），「新建後刪掉」整個不出現。
 
 ## 下一步
 
-1. **實機看「上下文」那三格**：跑一輪後點開，看系統提示詞（約 3～4k）／工具定義（約 9～10k）／對話是差額合不合理，總量不該變；速度也不該再跳好幾萬。
-2. **刪檔情境**：「改既有檔後刪掉」該冒紅 `D`、點下去全紅 diff；「新建後刪掉」該完全不見。
+1. **刪掉的那列 `+N −N` 會騙人**：`a.txt` 整份被刪，清單還寫 `+1 −1`（那是操作紀錄的加總），點進去 diff 是 `−3`。要嘛 `status === "deleted"` 改用 `git diff --numstat` 的數字，要嘛這兩個數字就不顯示。
+2. 技術債照順序往下推（`file` 分頁還只是唯讀檢視器）。
 
 ### 技術債（照順序）
 

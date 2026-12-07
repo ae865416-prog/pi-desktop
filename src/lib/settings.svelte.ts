@@ -315,7 +315,7 @@ class SettingsStore {
       rightPaneActive: this.rightPaneActive,
       leftPaneWidth: this.leftPaneWidth,
       rightPaneWidth: this.rightPaneWidth,
-      trustSnoozed: this.trustSnoozed,
+      trustSnoozed: this.trustSnoozed.length > 0 ? this.trustSnoozed : undefined,
     };
     try {
       globalThis.localStorage?.setItem(KEY, JSON.stringify(body));
