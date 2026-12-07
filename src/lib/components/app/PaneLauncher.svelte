@@ -7,6 +7,8 @@
   import { operations, OP_TONE } from "$lib/operations.svelte.js";
   import FileContextMenu from "$lib/components/app/FileContextMenu.svelte";
   import { rightPane } from "$lib/rightPane.svelte.js";
+  import { externals } from "$lib/externals.svelte.js";
+  import { isOutsideWorkspace } from "$lib/workspacePath.js";
 
   /**
    * 空白分頁的內容：原本掛在標題列的四個標籤，變成這裡一排可按的按鈕
@@ -63,9 +65,19 @@
     return out;
   });
 
+  /**
+   * 工作區外面的檔（agent 去讀的依賴原始碼）要先跟 Rust 登記才讀得到，
+   * 這裡一次把清單裡的外部路徑都報上去；`sync` 自己會篩掉不在操作紀錄裡的。
+   */
+  $effect(() => {
+    const paths = recent.map((entry) => entry.path);
+    if (paths.some((path) => isOutsideWorkspace(path))) void externals.sync(paths);
+  });
+
   function openRecent(entry: { path: string; kind: "read" | "write" | "edit" }): void {
-    // agent 產的網頁檔直接丟右欄瀏覽器（.html 在唯讀檢視裡看不出畫面）
-    if (/\.html?$/i.test(entry.path) && entry.kind !== "read") {
+    // agent 產的網頁檔直接丟右欄瀏覽器（.html 在唯讀檢視裡看不出畫面）；
+    // 外部的 .html 走不了 `preview_page`（那條只認工作區），當一般文字開
+    if (/[.]html?$/i.test(entry.path) && entry.kind !== "read" && !isOutsideWorkspace(entry.path)) {
       void rightPane.openPreview(entry.path);
       return;
     }
@@ -121,6 +133,14 @@
               >
                 <span class="size-1.5 shrink-0 rounded-full {tone.dot}"></span>
                 <span class="truncate font-mono">{entry.path}</span>
+                {#if isOutsideWorkspace(entry.path)}
+                  <span
+                    class="shrink-0 rounded border border-border px-1 text-[9px] leading-4 text-muted-foreground"
+                    title="不在工作區裡（agent 這輪讀的外部檔），只能唯讀檢視"
+                  >
+                    外部
+                  </span>
+                {/if}
                 <span class="ml-auto shrink-0 text-[10px] {tone.text}">{tone.label}</span>
               </button>
             </FileContextMenu>

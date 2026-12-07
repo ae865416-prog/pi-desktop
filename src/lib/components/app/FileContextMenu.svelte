@@ -7,6 +7,7 @@
   import { openPath, revealItemInDir } from "@tauri-apps/plugin-opener";
   import * as ContextMenu from "$lib/components/ui/context-menu/index.js";
   import { composer } from "$lib/composer.svelte.js";
+  import { externals } from "$lib/externals.svelte.js";
   import { toasts } from "$lib/toast.svelte.js";
   import {
     absoluteInWorkspace,
@@ -42,16 +43,27 @@
     return reason instanceof Error ? reason.message : String(reason);
   }
 
+  /**
+   * 這個列項的實際絕對路徑。
+   *
+   * 工作區內的走 `absoluteInWorkspace()` 驗前綴；工作區外（「最近的檔案」裡 agent
+   * 讀過的依賴原始碼）查 Rust 的登記表 —— 只有本輪操作紀錄裡碰過、而且真的還存在
+   * 的檔才會有值，其餘回 null，下面每個動作自己給提示。
+   */
+  function targetPath(): string | null {
+    return absoluteInWorkspace(path) ?? externals.resolve(path);
+  }
+
   /** ① 引用到對話框（直接走「📎 附加」那條 `composer.attach`，格式完全一致） */
   function quoteFile(): void {
-    composer.attach([nativePath(absoluteInWorkspace(path) ?? path)]);
+    composer.attach([nativePath(targetPath() ?? path)]);
   }
 
   /** ② 在檔案總管／Finder 顯示（工作區前綴先驗一次才叫系統開） */
   async function revealFile(): Promise<void> {
-    const absolute = absoluteInWorkspace(path);
+    const absolute = targetPath();
     if (!absolute) {
-      toasts.show(`這個檔不在工作區裡，不能顯示：${path}`, "error");
+      toasts.show(`這個檔不在工作區裡、也不是本輪看過的外部檔：${path}`, "error");
       return;
     }
     try {
@@ -61,11 +73,11 @@
     }
   }
 
-  /** ③ 用預設應用程式開啟 */
+  /** ③ 用預設應用程式開啟（外部檔一樣只認登記過的路徑） */
   async function openWithDefaultApp(): Promise<void> {
-    const absolute = absoluteInWorkspace(path);
+    const absolute = targetPath();
     if (!absolute) {
-      toasts.show(`這個檔不在工作區裡，不能開啟：${path}`, "error");
+      toasts.show(`這個檔不在工作區裡、也不是本輪看過的外部檔：${path}`, "error");
       return;
     }
     try {
@@ -99,7 +111,8 @@
 
   /** ④⑤ 複製相對／完整路徑（兩個都給 Toast） */
   async function copyFilePath(kind: "relative" | "absolute"): Promise<void> {
-    const text = kind === "absolute" ? (absoluteInWorkspace(path) ?? path) : relativeInWorkspace(path);
+    const text =
+      kind === "absolute" ? (targetPath() ?? path) : relativeInWorkspace(path);
     const ok = await copyText(text);
     toasts.show(
       ok ? `已複製${kind === "absolute" ? "完整" : "相對"}路徑：${text}` : "複製失敗，剪貼簿被擋住了",

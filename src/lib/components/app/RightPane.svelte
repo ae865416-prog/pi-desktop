@@ -423,6 +423,14 @@
   {#if showInfoRow && infoTitle}
     <div class="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5 text-xs">
       <span class="truncate font-mono" title={infoTitle}>{infoTitle}</span>
+      {#if kind === "file" && rightPane.file?.external}
+        <span
+          class="shrink-0 rounded border border-border px-1 text-[10px] leading-4 text-muted-foreground"
+          title="工作區外的檔案（本輪操作紀錄裡碰過的），只能唯讀檢視"
+        >
+          外部
+        </span>
+      {/if}
       {#if kind === "file" && rightPane.file}
         <span class="ml-auto shrink-0 text-muted-foreground">
           {rightPane.file.lines} 行 · {formatBytes(rightPane.file.size)}
@@ -511,8 +519,9 @@
   {/if}
 
   <div class="flex min-h-0 min-w-0 flex-1">
-    {#if kind === "file"}
+    {#if kind === "file" && !rightPane.file?.external}
       <!-- 工作區檔案總管：左邊目錄樹（沒在預覽時佔滿）、右邊唯讀檢視器 -->
+      <!-- 外部檔案沒有目錄樹可畫（它不在工作區裡），直接整塊給檢視器 -->
       <FileExplorer path={rightPane.active?.path ?? ""} compact={fileOpen} onopen={openInThisTab} />
     {/if}
     {#if kind !== "file" || fileOpen}

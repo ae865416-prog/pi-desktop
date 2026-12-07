@@ -85,6 +85,8 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(rpc::RpcState::default())
         .manage(window_state::WindowStateStore::default())
+        // 「最近的檔案」裡那些工作區外的依賴原始碼：只能讀登記過的（見 files.rs 開頭）
+        .manage(files::ExternalAllowlist::default())
         // 右欄瀏覽器只餵子資源，文件本身走 iframe srcdoc（理由見 preview.rs 開頭）
         .register_uri_scheme_protocol("pi-file", preview::handle)
         .invoke_handler(tauri::generate_handler![
@@ -96,6 +98,8 @@ pub fn run() {
             rpc::rpc_pid,
             rpc::rpc_set_tier,
             files::read_workspace_file,
+            files::read_external_file,
+            files::register_external_paths,
             files::workspace_paths_exist,
             files::list_workspace_tree,
             git::git_changes,

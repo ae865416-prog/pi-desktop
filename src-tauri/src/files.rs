@@ -1,13 +1,20 @@
-//! 右欄唯讀檔案檢視（ADR-0006）：只能讀「已綁定工作區」裡面的檔案。
+//! 右欄唯讀檔案檢視（ADR-0006）：預設只能讀「已綁定工作區」裡面的檔案。
 //!
 //! 路徑一律先 `canonicalize()` 再比對工作區前綴，擋 `..\..\` 與指向外面的 symlink；
 //! 大檔截斷、二進位檔直接拒絕，不讓 webview 吃掉整包資料。
+//!
+//! 例外是「外部檔案」：agent 這輪在 bash 裡讀過的依賴原始碼（`/c/Users/…` 那種）
+//! 會出現在「最近的檔案」清單裡，那些也想點開看。這條路必須先 `register_external_paths`
+//! 登記，`read_external_file` 只認得登記過的，而且一律唯讀、一樣過大小與二進位過濾。
 
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use serde::Serialize;
+use tauri::State;
 
 /// 最多回這麼多內容（ADR-0006：> 2MB 先截斷並提示）
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
@@ -25,21 +32,106 @@ pub struct FileSlice {
     /// 內容有沒有被截斷
     pub truncated: bool,
     pub lines: u64,
+    /// 這個檔在工作區外面（前端標「外部」、不畫左邊目錄樹）
+    pub external: bool,
+}
+
+/// 把 agent／工具給的路徑整理成 Windows 吃得懂的寫法。
+///
+/// Git Bash 的路徑是 `/c/Users/…`（MSYS 的磁碟機掛載點），`std::fs` 會把它當成
+/// 「目前磁碟機根目錄下的 c 資料夾」，於是回一個 `os error 3`（找不到路徑）。
+/// 這裡先換回 `C:\Users\…`，`/mnt/c/…`、`/cygdrive/c/…`（WSL／Cygwin）一起處理。
+///
+/// 只做人話層級的整理（去引號、換磁碟機寫法），**不碰 `..`** —— 有沒有逃出工作區
+/// 仍然由 `canonicalize()` 判。
+pub fn normalize_input(raw: &str) -> String {
+    let trimmed = raw.trim().trim_matches(|c| c == '"' || c == '\'' || c == '`');
+    let lower = trimmed.to_ascii_lowercase();
+    // `/mnt/`、`/cygdrive/` 兩種別名先試，再退回單斜線
+    let tail = lower
+        .strip_prefix("/mnt/")
+        .or_else(|| lower.strip_prefix("/cygdrive/"))
+        .or_else(|| lower.strip_prefix('/'));
+    let Some(tail) = tail else {
+        return trimmed.to_string();
+    };
+    let offset = trimmed.len() - tail.len();
+    let tail = &trimmed[offset..];
+    let mut chars = tail.chars();
+    let Some(drive) = chars.next() else {
+        return trimmed.to_string();
+    };
+    if !drive.is_ascii_alphabetic() {
+        return trimmed.to_string();
+    }
+    let after_drive = &tail[drive.len_utf8()..];
+    let rest = if after_drive.is_empty() {
+        ""
+    } else if let Some(rest) = after_drive.strip_prefix('/') {
+        rest
+    } else {
+        return trimmed.to_string();
+    };
+    format!("{}:\\{}", drive.to_ascii_uppercase(), rest.replace('/', "\\"))
+}
+
+/// `fs::canonicalize` 在 Windows 會回 `\\?\C:\…`（verbatim 前綴）；
+/// 這個字串貼給人看、或丟給 macOS／Linux 的 `open` 都很醜，顯示前先剝掉。
+fn plain_path(path: &Path) -> String {
+    let text = path.to_string_lossy().into_owned();
+    match text.strip_prefix(r"\\?\") {
+        Some(stripped) => stripped.to_string(),
+        None => text,
+    }
+}
+
+/// 這輪會話碰過的外部檔案（「最近的檔案」裡那些依賴原始碼）。
+///
+/// 只有登記過的路徑讀得到：前端拿 pi 的工具呼叫紀錄來登記，`read_external_file`
+/// 只認得這張表 —— 所以能看的就是**這次會話真的碰過的檔**，不是整顆硬碟。
+///
+/// 這層是「防手滑」不是沙箱：同一個 webview 裡的程式碼當然可以直接呼叫登記命令。
+#[derive(Default)]
+pub struct ExternalAllowlist(Mutex<HashSet<String>>);
+
+/// 比對用的鍵：Windows 不分大小寫，統一 `/` 分隔
+fn path_key(path: &Path) -> String {
+    let text = plain_path(path).replace('\\', "/");
+    if cfg!(windows) {
+        text.to_lowercase()
+    } else {
+        text
+    }
+}
+
+impl ExternalAllowlist {
+    fn allow(&self, target: &Path) {
+        if let Ok(mut set) = self.0.lock() {
+            set.insert(path_key(target));
+        }
+    }
+
+    fn permits(&self, target: &Path) -> bool {
+        self.0
+            .lock()
+            .map(|set| set.contains(&path_key(target)))
+            .unwrap_or(false)
+    }
 }
 
 /// 把使用者／agent 給的路徑解析成「工作區內的實際路徑」。
 ///
 /// 相對路徑以工作區為基準；絕對路徑也必須落在工作區內。
 pub fn resolve_in_workspace(workspace: &Path, path: &str) -> Result<PathBuf, String> {
-    let raw = path.trim();
+    let raw = normalize_input(path);
     if raw.is_empty() {
         return Err("路徑是空的".into());
     }
     let root = fs::canonicalize(workspace).map_err(|e| format!("工作區打不開：{e}"))?;
-    let candidate = if Path::new(raw).is_absolute() {
-        PathBuf::from(raw)
+    let candidate = if Path::new(&raw).is_absolute() {
+        PathBuf::from(&raw)
     } else {
-        root.join(raw)
+        root.join(&raw)
     };
     let target = fs::canonicalize(&candidate).map_err(|e| format!("檔案不存在或讀不到：{e}"))?;
     if !target.starts_with(&root) {
@@ -71,13 +163,104 @@ fn utf8_prefix(bytes: &[u8], max: usize) -> &str {
 pub fn read_workspace_file(workspace: String, path: String) -> Result<FileSlice, String> {
     let root = fs::canonicalize(&workspace).map_err(|e| format!("工作區打不開：{e}"))?;
     let target = resolve_in_workspace(&root, &path)?;
-    let metadata = fs::metadata(&target).map_err(|e| format!("讀不到檔案資訊：{e}"))?;
+    let display = relative_display(&root, &target);
+    read_slice(&target, &root, display, false)
+}
+
+/// 讀一個「已登記」的外部檔案（唯讀、一樣過大小與二進位過濾）。
+#[tauri::command]
+pub fn read_external_file(
+    allowlist: State<'_, ExternalAllowlist>,
+    workspace: String,
+    path: String,
+) -> Result<FileSlice, String> {
+    read_external(&allowlist, &workspace, &path)
+}
+
+fn read_external(
+    allowlist: &ExternalAllowlist,
+    workspace: &str,
+    path: &str,
+) -> Result<FileSlice, String> {
+    let raw = normalize_input(path);
+    if raw.is_empty() {
+        return Err("路徑是空的".into());
+    }
+    let root = fs::canonicalize(workspace).map_err(|e| format!("工作區打不開：{e}"))?;
+    let candidate = if Path::new(&raw).is_absolute() {
+        PathBuf::from(&raw)
+    } else {
+        root.join(&raw)
+    };
+    let target = fs::canonicalize(&candidate).map_err(|e| format!("檔案不存在或讀不到：{e}"))?;
+    if target.starts_with(&root) {
+        return Err("這個檔在工作區裡，走工作區那條路".into());
+    }
+    if !allowlist.permits(&target) {
+        return Err("這個外部路徑不在本輪的操作紀錄裡，拒絕讀取".into());
+    }
+    let display = plain_path(&target);
+    read_slice(&target, &root, display, true)
+}
+
+/// 登記一批外部路徑（「最近的檔案」清單用）。
+///
+/// 回傳跟輸入對齊的實際路徑：`None` ＝ 不存在／不是檔案（前端的 red badge 用），
+/// `Some(路徑)` ＝ 可以讀、可以交給系統開啟的絕對路徑（已剝掉 `\\?\` 前綴）。
+#[tauri::command]
+pub fn register_external_paths(
+    allowlist: State<'_, ExternalAllowlist>,
+    workspace: String,
+    paths: Vec<String>,
+) -> Result<Vec<Option<String>>, String> {
+    Ok(register_external(&allowlist, &workspace, &paths))
+}
+
+fn register_external(
+    allowlist: &ExternalAllowlist,
+    workspace: &str,
+    paths: &[String],
+) -> Vec<Option<String>> {
+    // 工作區沒綁好也別整批失敗：那就只是「外部檔案都不給開」
+    let root = fs::canonicalize(workspace).ok();
+    paths
+        .iter()
+        .map(|raw| {
+            let normalized = normalize_input(raw);
+            // 相對路徑以工作區為基準（清單裡兩種都混得到）；沒綁工作區就只認絕對路徑
+            let candidate = if Path::new(&normalized).is_absolute() {
+                PathBuf::from(&normalized)
+            } else {
+                root.as_ref()?.join(&normalized)
+            };
+            let target = fs::canonicalize(&candidate).ok()?;
+            if !target.is_file() {
+                return None;
+            }
+            // 工作區裡的不需要登記（走 read_workspace_file），但路徑照樣還給前端
+            let inside = root.as_ref().is_some_and(|root| target.starts_with(root));
+            if !inside {
+                allowlist.allow(&target);
+            }
+            Some(plain_path(&target))
+        })
+        .collect()
+}
+
+/// 兩種來源共用的讀檔本體：大小上限、二進位過濾都在這裡，不要各寫一份。
+fn read_slice(
+    target: &Path,
+    root: &Path,
+    display: String,
+    external: bool,
+) -> Result<FileSlice, String> {
+    let metadata = fs::metadata(target).map_err(|e| format!("讀不到檔案資訊：{e}"))?;
     if !metadata.is_file() {
         return Err("這不是檔案（資料夾不支援檢視）".into());
     }
 
     let mut buffer = Vec::new();
-    File::open(&target)
+    File::open(target)
         .map_err(|e| format!("開檔失敗：{e}"))?
         .take(MAX_BYTES + 1)
         .read_to_end(&mut buffer)
@@ -92,18 +275,19 @@ pub fn read_workspace_file(workspace: String, path: String) -> Result<FileSlice,
 
     #[cfg(debug_assertions)]
     crate::logln!(
-        "[files] 讀 {} ({} bytes, truncated={truncated})",
+        "[files] 讀 {} ({} bytes, truncated={truncated}, external={external})",
         target.display(),
         metadata.len()
     );
 
     Ok(FileSlice {
-        path: relative_display(&root, &target),
-        workspace: root.to_string_lossy().into_owned(),
+        path: display,
+        workspace: plain_path(root),
         text,
         size: metadata.len(),
         truncated,
         lines,
+        external,
     })
 }
 
@@ -370,6 +554,72 @@ mod tests {
         let error = read_workspace_file(temp.path().to_string_lossy().into_owned(), "src".into())
             .expect_err("資料夾不給看");
         assert!(error.contains("不是檔案"), "{error}");
+    }
+
+    #[test]
+    fn msys_paths_become_windows_paths() {
+        // Git Bash：`/c/Users/…`；WSL：`/mnt/c/…`；Cygwin：`/cygdrive/c/…`
+        assert_eq!(normalize_input("/c/Users/icy/x.ts"), r"C:\Users\icy\x.ts");
+        assert_eq!(normalize_input("/mnt/c/Users/icy/x.ts"), r"C:\Users\icy\x.ts");
+        assert_eq!(
+            normalize_input("/cygdrive/d/Deepseek Projects/a.md"),
+            r"D:\Deepseek Projects\a.md"
+        );
+        assert_eq!(normalize_input("  \"/c/Users/a b\"  "), r"C:\Users\a b");
+        // 不是磁碟機掛載點的一律原樣還回去（`/code/x` 的 `/c` 只是開頭剛好一樣）
+        assert_eq!(normalize_input("/code/x"), "/code/x");
+        assert_eq!(normalize_input("src/main.ts"), "src/main.ts");
+        assert_eq!(normalize_input(r"C:\Users\icy\x.ts"), r"C:\Users\icy\x.ts");
+    }
+
+    #[test]
+    fn external_file_is_readable_only_after_registering() {
+        let temp = TempWorkspace::new("external");
+        let root = temp.path().to_string_lossy().into_owned();
+        let outside = temp.path().parent().unwrap().join("pi-desktop-external.ts");
+        fs::write(&outside, "export const outside = 1;\n").expect("寫外部檔");
+        let outside_text = outside.to_string_lossy().into_owned();
+        let allowlist = ExternalAllowlist::default();
+
+        let denied = read_external(&allowlist, &root, &outside_text)
+            .expect_err("沒登記過的外部檔要擋");
+        assert!(denied.contains("操作紀錄"), "{denied}");
+
+        let resolved = register_external(&allowlist, &root, &[outside_text.clone()]);
+        assert_eq!(resolved.len(), 1);
+        let resolved = resolved[0].clone().expect("登記後要回實際路徑");
+        assert!(!resolved.contains(r"\\?\"), "{resolved}");
+
+        let slice = read_external(&allowlist, &root, &resolved).expect("登記後讀得到");
+        assert!(slice.external);
+        assert_eq!(slice.text, "export const outside = 1;\n");
+        assert_eq!(slice.path, resolved);
+        let _ = fs::remove_file(&outside);
+    }
+
+    #[test]
+    fn registering_also_reports_missing_and_inside_paths() {
+        let temp = TempWorkspace::new("register");
+        let root = temp.path().to_string_lossy().into_owned();
+        let allowlist = ExternalAllowlist::default();
+        let flags = register_external(
+            &allowlist,
+            &root,
+            &["src/main.ts".to_string(), "/c/definitely/not/here.ts".to_string()],
+        );
+        // 工作區內的照樣回路徑（右鍵動作要用），不存在的回 None
+        assert!(flags[0].as_deref().is_some_and(|p| p.ends_with("main.ts")));
+        assert_eq!(flags[1], None);
+    }
+
+    #[test]
+    fn external_inside_the_workspace_is_refused() {
+        let temp = TempWorkspace::new("external-inside");
+        let root = temp.path().to_string_lossy().into_owned();
+        let allowlist = ExternalAllowlist::default();
+        register_external(&allowlist, &root, &["src/main.ts".to_string()]);
+        let error = read_external(&allowlist, &root, "src/main.ts").expect_err("工作區內的不走這條");
+        assert!(error.contains("工作區裡"), "{error}");
     }
 
     #[test]

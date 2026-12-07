@@ -10,6 +10,8 @@ import { operations } from "$lib/operations.svelte.js";
 import { rpc, type ChatItem } from "$lib/rpc.svelte.js";
 import { settings, type RightPaneTab } from "$lib/settings.svelte.js";
 import { revealRightPane } from "$lib/viewport.svelte.js";
+import { externals } from "$lib/externals.svelte.js";
+import { friendlyFileError, isOutsideWorkspace } from "$lib/workspacePath.js";
 
 export type FileSlice = {
   path: string;
@@ -18,6 +20,8 @@ export type FileSlice = {
   size: number;
   truncated: boolean;
   lines: number;
+  /** 工作區外的檔（「最近的檔案」裡那些外部依賴）：標「外部」、不畫目錄樹 */
+  external?: boolean;
 };
 
 export type DiffPayload = {
@@ -355,13 +359,32 @@ class RightPaneStore {
       return;
     }
     try {
-      tab.file = await invoke<FileSlice>("read_workspace_file", { workspace, path });
+      tab.file = await this.#readFile(path);
     } catch (e) {
       tab.file = null;
-      tab.error = e instanceof Error ? e.message : String(e);
+      const message = e instanceof Error ? e.message : String(e);
+      // `os error 2/3` 直接貼上去像當機，翻成人話（外部檔案的權限拒絕照原文顯示）
+      tab.error = isOutsideWorkspace(path) ? message : friendlyFileError(message);
     } finally {
       tab.loading = false;
     }
+  }
+
+  /**
+   * 讀檔本體：工作區外走 `read_external_file`，其餘走 `read_workspace_file`。
+   *
+   * 外部路徑多半長成 `/c/Users/…`（agent 在 Git Bash 裡看到的那樣），
+   * 磁碟機寫法的轉換在 Rust 邊（`files.rs` 的 `normalize_input`）做，前端不重複一份。
+   */
+  async #readFile(path: string): Promise<FileSlice> {
+    const workspace = rpc.cwd ?? settings.workspace;
+    if (!workspace) throw new Error("還沒綁定工作區");
+    if (isOutsideWorkspace(path)) {
+      // 只有本輪操作紀錄裡碰過的會被登記，其餘 Rust 會直接拒給
+      await externals.sync([path]);
+      return await invoke<FileSlice>("read_external_file", { workspace, path });
+    }
+    return await invoke<FileSlice>("read_workspace_file", { workspace, path });
   }
 
   /** 從工具卡開啟：有 patch 就跳 diff，網頁檔就跳瀏覽器，其餘開檔案 */
@@ -418,7 +441,7 @@ class RightPaneStore {
     const workspace = rpc.cwd ?? settings.workspace;
     if (!workspace) return;
     try {
-      tab.file = await invoke<FileSlice>("read_workspace_file", { workspace, path });
+      tab.file = await this.#readFile(path);
     } catch {
       tab.file = null;
     }
@@ -446,7 +469,8 @@ class RightPaneStore {
     if (!workspace) return;
     tab.loading = true;
     try {
-      tab.file = await invoke<FileSlice>("read_workspace_file", { workspace, path });
+      // 外部檔案 reload 也走同一條（`tab.file.path` 已經是實際絕對路徑）
+      tab.file = await this.#readFile(path);
       tab.error = null;
     } catch (e) {
       tab.error = e instanceof Error ? e.message : String(e);
