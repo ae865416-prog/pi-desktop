@@ -10,11 +10,11 @@
 - 右欄分頁 `kind`：`file`（檔案總管＋唯讀檢視）／`diff`／`browser`／`ops`（變更）／`git`，上限 8 頁，狀態存 `settings.rightPaneTabs`；`file` 分頁點檔走 `rightPane.openFileInTab(id, path)`。
 - **「稍後再問」活過關程式了**：存 `settings.trustSnoozed`（localStorage，按路徑比、忽略大小寫與分隔符），彈窗條件多一條 `settings.isTrustSnoozed(cwd)`；真的答了才 `clearTrustSnooze()`。實機驗過：跳過後重載不再彈、換資料夾照彈、答完徽章變「已信任專案資源」。
 - **交接那兩項實機驗完了**：上下文明細三格合得起來（系統 ~3.6k／工具 ~9.2k／對話差額 ~5.2k，總和 18.0k ≈ pi 回報 18.1k，視窗 1M），速度 30～53 tok/s 不再跳幾萬。刪檔情境在臨時 git repo 驗：「改既有檔後刪掉」清單冒紅 `D`、點下去全紅 diff（`1 - one`／`2 - two`／`3 - three`），「新建後刪掉」整個不出現。
+- **「變更」清單的行數不再騙人**：`operations.documents` 遇到 `status === "deleted"` 就把 `added`／`removed` 歸零（那兩個只是檔案「生前」被改了幾行），清單與「整輪交付」標題列的 `+N −N` 都改成 `> 0` 才顯示 —— 只刪檔的那一輪，標題列不會再冒 `+0 −0`。
 
 ## 下一步
 
-1. **刪掉的那列 `+N −N` 會騙人**：`a.txt` 整份被刪，清單還寫 `+1 −1`（那是操作紀錄的加總），點進去 diff 是 `−3`。要嘛 `status === "deleted"` 改用 `git diff --numstat` 的數字，要嘛這兩個數字就不顯示。
-2. 技術債照順序往下推（`file` 分頁還只是唯讀檢視器）。
+1. 技術債照順序往下推（`file` 分頁還只是唯讀檢視器）。
 
 ### 技術債（照順序）
 
