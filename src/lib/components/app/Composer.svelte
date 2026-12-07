@@ -172,6 +172,12 @@
     return String(value);
   }
 
+  /** 分段估算用的數字：null 就顯示「—」，不要編一個 0 出來 */
+  function formatApprox(value: number | null | undefined): string {
+    if (value === null || value === undefined) return "—";
+    return `~${formatTokens(value)}`;
+  }
+
   /** 正在跑就每 200ms 更新一次計時（agent 回報結束才停） */
   let now = $state(Date.now());
   const timerRunning = $derived(rpc.runStartedAt !== null || rpc.streaming);
@@ -593,15 +599,16 @@
               style="width: {Math.min(100, rpc.contextUsage?.percent ?? 0)}%"
             ></span>
           </div>
-          {@render statRow("系統提示詞＋工具定義（估算）", `~${formatTokens(rpc.contextBreakdown?.system)}`)}
-          {@render statRow("對話訊息（估算）", `~${formatTokens(rpc.contextBreakdown?.conversation)}`)}
+          {@render statRow("系統提示詞（估算）", formatApprox(rpc.contextBreakdown?.system))}
+          {@render statRow("工具定義（估算）", formatApprox(rpc.contextBreakdown?.tools))}
+          {@render statRow("對話訊息（差額）", formatApprox(rpc.contextBreakdown?.conversation))}
           <div class="mt-2 border-t border-border/60 pt-1.5">
             {@render statRow("已用（pi 回報）", formatTokens(rpc.contextUsage?.tokens))}
           </div>
           {@render statRow("視窗大小", formatTokens(rpc.contextUsage?.contextWindow))}
           {@render statRow("還剩", formatTokens(remainingTokens))}
           <div class="border-t border-border/60 pt-1.5 text-[10px] leading-relaxed text-muted-foreground">
-            只有總量是 pi 精報的，分段按訊息字數估算；滿了 pi 會自己壓縮，也可以手動
+            只有總量是 pi 精報的：系統提示詞與工具定義拿 pi 給的原文估，對話是扣完的差額。滿了 pi 會自己壓縮，也可以手動
             <span class="font-mono">/compact</span>
           </div>
         </div>

@@ -13,6 +13,9 @@
 - **`set_model` 回應晚於 `get_state`**：命令別一次全灌進 RPC，要等 `set_model` 回完再問下一件事（ADR-0002 修訂段）。
 - **pi 內建斜線號令（`/model`、`/settings`…）在 RPC 不存在**，只有 `get_commands` 那批走 `prompt`；別在 UI 列不存在的指令（`/reload` 是自己接的）。
 - **重啟時舊世代的 `rpc://exit` 會晚一步到**：`rpc_start` 先 kill 舊子進程，那顆的 exit 事件可能在新進程起來之後才送到前端 → 照單全收就會把剛接上的新進程標成「已結束」（畫面「未連線」但其實有東西在跑）。現在 `ExitPayload` 帶 `pid`、前端再問一次 `rpc_pid` 對照才認，見 `src/lib/rpc.svelte.ts` 的 `#onExit`。
+- **tok/s 飆到好幾萬＝這一輪的 token 基準抓錯**：`send()` 會先把 `runStartedAt` 佔走（樂觀 UI），`agent_start` 就別再拿「`runStartedAt` 還是 null」當抓基準的條件 —— 基準永遠停在 0，`runDelta` 變成整場累計（實測 241,868 tok 除以 8.5 秒 ＝ 27,420 tok/s）。基準要在 `send()` 與 `agent_start` **無條件**重抓；`agent_settled` 的結算也要做成幂等（只認第一次）。
+- **`get_messages` 裡的 system 訊息 `content` 是空字串**：正文在 `sections`（`preamble`／`tools`／`rules`／`docs`／`project_context`／`skills`／`cwd`，實測 11,655 字），工具 schema 在 `toolsAdded`（陣列，35 支含 `parameters`，實測 36,207 字的 JSON）。想估系統提示詞／工具定義的 token 就是拿這兩塊算，別去唸 `content`。
+- **新會話開場時 `get_messages` 是空陣列、`contextUsage.tokens` 也是 0**：pi 要跑過一輪才會把 system 訊息寫進 session，所以系統提示詞那格在第一次 `agent_settled` 之前只能是「—」。
 
 ## 前端／dev
 

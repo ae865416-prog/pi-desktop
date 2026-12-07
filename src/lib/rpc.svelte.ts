@@ -216,6 +216,10 @@ class RpcStore {
   streaming = $state(false);
   items = $state<ChatItem[]>([]);
   contextUsage = $state<ContextUsage | null>(null);
+  /** 系統提示詞的 token 估算：拿 `get_messages` 裡 role=system 的原文（在 `sections`）算 */
+  systemPromptTokens = $state<number | null>(null);
+  /** 工具定義（schema）的 token 估算：同一則 system 訊息的 `toolsAdded` */
+  toolDefinitionTokens = $state<number | null>(null);
   /** token 明細／工具次數／成本（`get_session_stats`） */
   stats = $state<SessionStats | null>(null);
   /** 這一輪的輸出速度（tok/s）；後端有自報就用它的，結束後用真實 token 定住 */
@@ -277,6 +281,10 @@ class RpcStore {
   #toolStartedAt = new Map<string, number>();
   #seq = 0;
   #requestSeq = 0;
+  /** 這一趟只是在補抓系統提示詞，不要拿 get_messages 覆蓋畫面 */
+  #systemOnlyFetch = false;
+  /** 補抓過了沒（抓不到就算了，不要每個 agent_settled 都噴一次大白歷史） */
+  #systemFetchTried = false;
   /** 這次會話已經套過思考強度／模型偏好了嗎 */
   #thinkingApplied = false;
   #modelApplied = false;
@@ -389,25 +397,24 @@ class RpcStore {
   }
 
   /**
-   * 上下文分段估算：總量用 pi 回報的（精準），
-   * 再按目前畫面上的訊息字數推「對話訊息」占多少，剩下的就是系統提示詞＋工具定義。
-   * RPC 沒有對外給這兩塊的 token 數，所以只能這樣拆，UI 要標「估算」。
+   * 上下文分段：**只有總量是 pi 精報的**。
+   * 系統提示詞與工具定義拿 `get_messages` 那則 system 訊息的原文估算（pi 不給 token 數），剩下的都算對話。
+   * 以前是拿畫面字數去推對話、再把總量扣出「系統提示詞」—— 畫面字數（含思考鏈、完整工具輸出）比真實上下文大一個量級，
+   * 扣下來永遠變 0。不要再走那條路。
+   * 還沒讀到 system（新會話、還沒跑過）就該格回 null，讓 UI 顯示「—」而不是編一個 0。
    */
-  get contextBreakdown(): { conversation: number; system: number; total: number } | null {
+  get contextBreakdown(): {
+    conversation: number;
+    system: number | null;
+    tools: number | null;
+    total: number;
+  } | null {
     const total = this.contextUsage?.tokens ?? null;
     if (!total || total <= 0) return null;
-    let tokens = 0;
-    for (const item of this.items) {
-      if (item.role === "tool") {
-        tokens += this.#estimateTokens(item.text ?? "");
-        tokens += this.#estimateTokens(JSON.stringify(item.toolArgs ?? ""));
-        continue;
-      }
-      tokens += this.#estimateTokens(item.text ?? "");
-      tokens += this.#estimateTokens(item.thinking ?? "");
-    }
-    const conversation = Math.min(total, tokens);
-    return { conversation, system: total - conversation, total };
+    const system = this.systemPromptTokens;
+    const tools = this.toolDefinitionTokens;
+    const fixed = Math.min((system ?? 0) + (tools ?? 0), total);
+    return { conversation: Math.max(total - fixed, 0), system, tools, total };
   }
 
   /** 綁定工作區並開一個新的 pi 會話（會先收掉舊的）。`session` 給路徑就是接續舊會話。 */
@@ -705,6 +712,8 @@ class RpcStore {
     // 樂觀 UI：按下去就先把「你的訊息＋思考中佔位」貼到畫面，不然等 pi 第一個 token 會有空窗
     this.streaming = true;
     if (this.runStartedAt === null) this.runStartedAt = Date.now();
+    // 輸出 token 的基準也要在這裡先抓一次：agent_start 不一定抓得到（見下面那段註解）
+    this.#outputAtRunStart = this.stats?.tokens.output ?? 0;
     // 模型計時從「使用者按送出」開始算，TTFT 才是使用者真正感受到的那段延遲
     this.assistantSince = Date.now();
     this.#ttftCaptured = false;
@@ -906,7 +915,8 @@ class RpcStore {
 
   /** 這一輪結束：停時鐘、把真實 token 定下來（沒真實值就保留估算） */
   #settleRunMeter(): void {
-    if (this.runFirstTokenAt !== null) this.runEndedAt = Date.now();
+    // 只認第一次結算：`agent_settled` 之後可能還有事件在排隊，重複結算會把結束時間往後推、速度被稀釋
+    if (this.runFirstTokenAt !== null && this.runEndedAt === null) this.runEndedAt = Date.now();
     this.#stopGenerationClock();
   }
 
@@ -915,7 +925,11 @@ class RpcStore {
     this.error = null;
     this.stderr = [];
     this.contextUsage = null;
+    this.systemPromptTokens = null;
+    this.toolDefinitionTokens = null;
     this.stats = null;
+    this.#systemOnlyFetch = false;
+    this.#systemFetchTried = false;
     this.#resetRunMeter();
     this.modelMs = 0;
     this.toolMs = 0;
@@ -982,6 +996,33 @@ class RpcStore {
    * 接續舊會話（`pi --session`）時 pi 只把狀態讀進來，不會重播之前的事件，
    * 所以畫面會是空的 —— 這裡把歷史轉成一樣的 ChatItem（tool call 也各自變成一格）。
    */
+  /** 從 `get_messages` 裡撈系統提示詞與工具定義的原文（這兩塊不在畫面上，所以另外存） */
+  #loadSystemPrompt(messages: unknown): void {
+    if (!Array.isArray(messages)) return;
+    for (const raw of messages) {
+      const msg = toRecord(raw);
+      if (msg?.role !== "system") continue;
+      // pi 把系統提示詞拆成 sections 存（`content` 是空字串），要拼起來才有東西估
+      const sections = toRecord(msg.sections);
+      const text =
+        blocksToText(msg.content).text ||
+        (sections
+          ? Object.values(sections)
+              .filter((value): value is string => typeof value === "string")
+              .join("\n")
+          : "");
+      const system = this.#estimateTokens(text);
+      if (system > 0) this.systemPromptTokens = system;
+      // `toolsAdded` 是實際進 prompt 的工具 schema（含參數），拿它估工具定義那一塊
+      const toolsAdded = Array.isArray(msg.toolsAdded) ? msg.toolsAdded : null;
+      if (toolsAdded?.length) {
+        const tools = this.#estimateTokens(JSON.stringify(toolsAdded));
+        if (tools > 0) this.toolDefinitionTokens = tools;
+      }
+      return;
+    }
+  }
+
   #loadHistory(messages: unknown): void {
     if (!Array.isArray(messages) || messages.length === 0) return;
     const items: ChatItem[] = [];
@@ -1128,10 +1169,10 @@ class RpcStore {
         break;
       case "agent_start":
         this.streaming = true;
-        if (this.runStartedAt === null) {
-          this.runStartedAt = Date.now();
-          this.#outputAtRunStart = this.stats?.tokens.output ?? 0;
-        }
+        if (this.runStartedAt === null) this.runStartedAt = Date.now();
+        // 基準**無條件**重抓：`send()` 會先把 runStartedAt 佔走，用「runStartedAt 還是 null」當條件會永遠抓不到，
+        // 基準停在 0 → 這一輪的 token 變成整場累計 → 速度直接飆到好幾萬／秒
+        this.#outputAtRunStart = this.stats?.tokens.output ?? 0;
         this.#resetRunMeter();
         this.#startGenerationClock();
         this.#startUsageTicker();
@@ -1149,6 +1190,14 @@ class RpcStore {
         }
         this.#settleItems();
         void this.request("get_session_stats").catch(() => {});
+        // 新會話開場時 get_messages 是空的（pi 要跑過一輪才有 system 那段），跑完補抓一次，只為了系統提示詞／工具定義
+        if (this.systemPromptTokens === null && !this.#systemFetchTried) {
+          this.#systemFetchTried = true;
+          this.#systemOnlyFetch = true;
+          void this.request("get_messages").catch(() => {
+            this.#systemOnlyFetch = false;
+          });
+        }
         break;
       case "message_start":
         this.#onMessageStart(record.message);
@@ -1221,7 +1270,9 @@ class RpcStore {
       });
     }
     if (command === "get_messages") {
-      this.#loadHistory(data.messages);
+      this.#loadSystemPrompt(data.messages);
+      if (this.#systemOnlyFetch) this.#systemOnlyFetch = false;
+      else this.#loadHistory(data.messages);
     }
     if (command === "get_session_stats") {
       const usage = data.contextUsage as ContextUsage | undefined;
@@ -1249,6 +1300,8 @@ class RpcStore {
       };
       // 真實輸出 token：pi 累計的 output 減掉這一輪開始前的基準 ＝ 這一輪真的吐出多少
       // （串流中拿到就先用它，比字元估算準；結束後這就是最終數字）
+      // 會話換過（`/new`、重開、換 session）累計值會比基準小，基準要跟著歸零，不然差額算出來是負的
+      if (this.stats.tokens.output < this.#outputAtRunStart) this.#outputAtRunStart = 0;
       if (this.runFirstTokenAt !== null) {
         const runDelta = this.stats.tokens.output - this.#outputAtRunStart;
         if (runDelta > 0) this.runOutputTokens = Math.max(this.runOutputTokens ?? 0, runDelta);
