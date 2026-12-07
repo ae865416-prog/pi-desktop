@@ -25,7 +25,6 @@
 
 ### 技術債（照順序）
 
-- `opener` scope 現在是 `**`，靠前端 `absoluteInWorkspace()`／`externals.resolve()` 擋；要收緊就在綁工作區時從 Rust 端 `app.fs_scope().allow_directory(cwd, false)` 動態加白名單（capability 的 scope 抓不到 `rpc.cwd`）。
 - `file` 分頁仍是唯讀檢視器，不能在這裡編輯。
 - 檔案總管換工作區不自動重掃；大 repo 首次掃描沒有進度顯示。
 - 分頁沒有「全部關掉／重開上次關掉的」。

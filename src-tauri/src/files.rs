@@ -203,6 +203,59 @@ fn read_external(
     read_slice(&target, &root, display, true)
 }
 
+/// 系統動作（在檔案總管顯示、用預設程式開啟）的白名單驗證。
+///
+/// 以前這兩顆動作是前端直接叫 `tauri_plugin_opener`，再靠 capability 的
+/// `opener:allow-open-path` scope `**` 放行 —— 等於沒擋：webview 裡任何程式碼
+/// 都能命令系統去開硬碟上任何路徑。現在 scope 收掉，由這支命令自己驗：
+/// 工作區內的走 `resolve_in_workspace`，外面的必須是這輪登記過的外部檔。
+fn authorize_system_target(
+    allowlist: &ExternalAllowlist,
+    workspace: &str,
+    path: &str,
+) -> Result<PathBuf, String> {
+    let root = fs::canonicalize(workspace).map_err(|e| format!("工作區打不開：{e}"))?;
+    if let Ok(target) = resolve_in_workspace(&root, path) {
+        return Ok(target);
+    }
+    // 不在工作區內（或壓根不存在）：只認登記過的外部檔。
+    let raw = normalize_input(path);
+    let candidate = if Path::new(&raw).is_absolute() {
+        PathBuf::from(&raw)
+    } else {
+        root.join(&raw)
+    };
+    match fs::canonicalize(&candidate) {
+        Ok(target) if allowlist.permits(&target) => Ok(target),
+        _ => Err(format!(
+            "這個檔不在工作區裡、也不是本輪看過的外部檔：{path}"
+        )),
+    }
+}
+
+/// 在系統檔案總管／Finder 顯示這個檔（選取它，不是開它）
+#[tauri::command]
+pub fn reveal_in_file_manager(
+    allowlist: State<'_, ExternalAllowlist>,
+    workspace: String,
+    path: String,
+) -> Result<(), String> {
+    let target = authorize_system_target(&allowlist, &workspace, &path)?;
+    tauri_plugin_opener::reveal_item_in_dir(target).map_err(|e| format!("開不了檔案總管：{e}"))
+}
+
+/// 用系統預設應用程式開啟這個檔（外部檔一樣只認登記過的）
+#[tauri::command]
+pub fn open_with_default_app(
+    allowlist: State<'_, ExternalAllowlist>,
+    workspace: String,
+    path: String,
+) -> Result<(), String> {
+    let target = authorize_system_target(&allowlist, &workspace, &path)?;
+    let text = plain_path(&target);
+    tauri_plugin_opener::open_path(text, None::<&str>).map_err(|e| format!("打不開這個檔：{e}"))
+}
+
 /// 登記一批外部路徑（「最近的檔案」清單用）。
 ///
 /// 回傳跟輸入對齊的實際路徑：`None` ＝ 不存在／不是檔案（前端的 red badge 用），
@@ -526,6 +579,33 @@ mod tests {
         )
         .expect("工作區內的絕對路徑應該放行");
         assert_eq!(slice.path, "src/main.ts");
+    }
+
+    #[test]
+    fn system_target_needs_workspace_or_registration() {
+        let temp = TempWorkspace::new("system-target");
+        let root = temp.path().to_string_lossy().into_owned();
+        let allowlist = ExternalAllowlist::default();
+
+        // 工作區內：直接放行
+        let inside =
+            authorize_system_target(&allowlist, &root, "src/main.ts").expect("工作區內要放行");
+        assert!(inside.ends_with("main.ts"), "{inside:?}");
+
+        // 工作區外、沒登記：擋
+        let outside = temp.path().parent().unwrap().join("pi-desktop-system.ts");
+        fs::write(&outside, "x").expect("寫外面檔");
+        let outside_text = outside.to_string_lossy().into_owned();
+        let error = authorize_system_target(&allowlist, &root, &outside_text)
+            .expect_err("沒登記的外部檔要擋");
+        assert!(error.contains("也不是本輪看過的外部檔"), "{error}");
+
+        // 登記後就放得過
+        register_external(&allowlist, &root, &[outside_text.clone()]);
+        let allowed =
+            authorize_system_target(&allowlist, &root, &outside_text).expect("登記後放行");
+        assert_eq!(path_key(&allowed), path_key(&outside));
+        let _ = fs::remove_file(&outside);
     }
 
     #[test]

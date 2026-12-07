@@ -100,6 +100,8 @@ pub fn run() {
             files::read_workspace_file,
             files::read_external_file,
             files::register_external_paths,
+            files::reveal_in_file_manager,
+            files::open_with_default_app,
             files::workspace_paths_exist,
             files::list_workspace_tree,
             git::git_changes,

@@ -4,7 +4,7 @@
   import FolderOpen from "@lucide/svelte/icons/folder-open";
   import Paperclip from "@lucide/svelte/icons/paperclip";
   import type { Snippet } from "svelte";
-  import { openPath, revealItemInDir } from "@tauri-apps/plugin-opener";
+  import { invoke } from "@tauri-apps/api/core";
   import * as ContextMenu from "$lib/components/ui/context-menu/index.js";
   import { composer } from "$lib/composer.svelte.js";
   import { externals } from "$lib/externals.svelte.js";
@@ -15,6 +15,7 @@
     isMac,
     nativePath,
     relativeInWorkspace,
+    workspaceRoot,
   } from "$lib/workspacePath.js";
 
   /**
@@ -56,22 +57,25 @@
   }
 
   /**
-   * 外部檔案的實際絕對路徑。
+   * ②③ 兩顆「交給系統」的動作都走 Rust 命令（`reveal_in_file_manager`／
+   * `open_with_default_app`）：白名單在 Rust 端驗，工作區內，或者這輪登記過的外部檔。
    *
-   * 登記是 async 的（`PaneLauncher` 掛載時整批 `void externals.sync(...)`，不等待），
-   * 右鍵可能搶在回包之前 → `resolve()` 落空就自己補登記一次；補完還是沒有才回 null。
+   * 以前是前端直接叫 `tauri_plugin_opener`、capability 又開著 `path: "**"`，前面那道
+   * 驗等於白驗；現在 scope 收了，只留 Rust 這道。
    */
-  async function resolveExternal(): Promise<string | null> {
-    const hit = externals.resolve(path);
-    if (hit) return hit;
-    if (!externalAbsolute(path)) return null;
-    await externals.sync([path]);
-    return externals.resolve(path);
-  }
-
-  /** 工作區內驗前綴，工作區外補登記完再問一次 */
-  async function absoluteTarget(): Promise<string | null> {
-    return absoluteInWorkspace(path) ?? (await resolveExternal());
+  async function systemAction(command: "reveal_in_file_manager" | "open_with_default_app"): Promise<void> {
+    const workspace = workspaceRoot();
+    if (!workspace) {
+      toasts.show("還沒綁工作區，開了也沒東西可看", "error");
+      return;
+    }
+    // 登記是 async 的（`PaneLauncher` 不等待），手快右鍵會搶在回包前 → 先補送一次
+    if (externalAbsolute(path)) await externals.sync([path]);
+    try {
+      await invoke(command, { workspace, path });
+    } catch (reason) {
+      toasts.show(messageOf(reason), "error");
+    }
   }
 
   /** ① 引用到對話框（直接走「📎 附加」那條 `composer.attach`，格式完全一致） */
@@ -79,32 +83,14 @@
     composer.attach([nativePath(targetPath() ?? path)]);
   }
 
-  /** ② 在檔案總管／Finder 顯示（工作區前綴先驗一次才叫系統開） */
+  /** ② 在檔案總管／Finder 顯示（白名單在 Rust 端驗） */
   async function revealFile(): Promise<void> {
-    const absolute = await absoluteTarget();
-    if (!absolute) {
-      toasts.show(`這個檔不在工作區裡、也不是本輪看過的外部檔：${path}`, "error");
-      return;
-    }
-    try {
-      await revealItemInDir(nativePath(absolute));
-    } catch (reason) {
-      toasts.show(`開不了檔案總管：${messageOf(reason)}`, "error");
-    }
+    await systemAction("reveal_in_file_manager");
   }
 
-  /** ③ 用預設應用程式開啟（外部檔一樣只認登記過的路徑） */
+  /** ③ 用預設應用程式開啟（外部檔一樣只認登記過的） */
   async function openWithDefaultApp(): Promise<void> {
-    const absolute = await absoluteTarget();
-    if (!absolute) {
-      toasts.show(`這個檔不在工作區裡、也不是本輪看過的外部檔：${path}`, "error");
-      return;
-    }
-    try {
-      await openPath(nativePath(absolute));
-    } catch (reason) {
-      toasts.show(`打不開這個檔：${messageOf(reason)}`, "error");
-    }
+    await systemAction("open_with_default_app");
   }
 
   /** 剪貼簿：優先用 async API，被 webview 擋就退回 execCommand */
