@@ -6,6 +6,7 @@
 
 - **pi 自己就是 node**：`taskkill /F /IM node.exe` 會把 pi 一起殺 → 工具卡住、會話檔留孤兒 tool call。清場只准按 PID（`taskkill /F /PID <pid>`）。
 - **改完 Rust 要重編，exe 還開著就編不過**：`cargo build` 吐 `存取被拒。 (os error 5)` ＝ `pi-desktop.exe` 還在跑。先 `tasklist | grep pi-desktop` 找 PID 收掉，**不要**用 `taskkill /IM node.exe`（會殺到自己）。
+- **前端報 `Command xxx not found` ＝ binary 比前端舊**：`invoke("list_workspace_tree")` 回這句代表 `generate_handler!` 有註冊、但**跑著的 exe 是上一次編的**（前端 HMR 會熱更新，Rust 不會）。先 `ls -la src-tauri/target/debug/pi-desktop.exe` 比對 `src-tauri/src/*.rs` 的 mtime；`cargo test` **不算**重編 exe（它編的是 test harness），要真的 `cargo build` 再重開。
 
 ## pi／RPC
 
@@ -24,6 +25,10 @@
 
 - **bits-ui 的 callback 是小颙峰，寫錯大小寫完全静默**：`ContextMenu.Item` 是 `onSelect`（內部 `this.opts.onSelect.current(...)`），寫成 `onselect` 不會報錯、選單照樣彈、點下去只會關起來什麼都不做 —— 症狀像「五個動作全壞」但其實一個都沒接上。同類坑：`onOpenChange`／`onValueChange`。Svelte 5 原生事件才是全小寫（`onclick`），兩套不要混。
 - **被刪掉的檔讀磁碟一定炸（`os error 2`）**：`read_workspace_file` 是 `Err`，`git_diff` 裡面的 `resolve_in_workspace` 靠 `canonicalize` 擋逃逸，檔不在磁碟上就一併失敗 —— 但我們最想拿的正好是「刪掉前的內容」。現在 `src-tauri/src/git.rs` 的 `lexical_relative()` 純字串（不碰磁碟）算出相對路徑，再請 `ls-files --error-unmatch` 確認它本來是追蹤檔，才會拿到刪除 patch；沒追蹤又不在磁碟上就回空字串，前端就當「零淨變更」直接不顯示。前端也**不要**拿錯誤字串比對「是不是不存在」，問 `workspace_paths_exist`（回傳布林、不吐內容）。
+- **`rightPane.openFile()` 每點一個檔就可能多一頁（上限 8 頁）**：檔案總管點兩三下就爆了。換「同一個分頁換內容」要用 `openFileInTab(id, path)` — 它只換 `kind`／`path`／`file` 內容槽，不動分頁陣列。兩支都存 `settings`，別搞混。
+- **`opener:allow-open-path` 只給權限、不給 scope ＝ 一律被擋**：`capabilities/default.json` 寫成純字串 `"opener:allow-open-path"` 時 ACL 過了，但 opener 自己的 fs scope 是空的，`open_path` 直接回 `Not allowed to open path …`（Toast 上長得像「打不開這個檔」）。要寫成 `{ "identifier": "opener:allow-open-path", "allow": [{ "path": "**" }] }`。`**` 在 Windows 上連 `\\?\` verbatim 前綴都吃得下（用 `tauri::scope::fs::Pattern` 實測過）；`**/*` 也通，glob 在 Windows 把 `/` 和 `\` 當同一個分隔字元。注意兩個不對稱：`reveal_item_in_dir`（在檔案總管中顯示）**不查** opener scope、只查 ACL，所以同一個選單可能一個能動一個被擋；scope 是靜態的，抓不到執行期才知道的 `rpc.cwd`，所以現在是前端 `absoluteInWorkspace()` 當地一道、ACL 只放 `**`。
+- **右鍵選單不放元件裡綁 `Shift`**：`Shift`＋右鍵要退回 WebView 預設選單，做法是在 `App.svelte` 的 window `contextmenu` **capture** 階段 `stopPropagation()`（全域一份）；寫在各清單的 `$effect` 裡會隨清單數量增加而重複註冊，抽成 `FileContextMenu.svelte` 之後更不能留在裡面。
+- **一次回整棵目錄樹是故意的**：`list_workspace_tree` 前端要做本地端即時過濾，分次懒載就搜不到還沒展開的目錄；代價是必須在 Rust 邊過濾（`.git`／`node_modules`／`target`／`dist`…）並卡 `TREE_MAX_ENTRIES=4000`／`TREE_MAX_DEPTH=16`，否則大 repo 一開分頁就卡死。
 
 ## 想看 UI 的狀態
 
