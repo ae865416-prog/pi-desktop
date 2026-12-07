@@ -96,3 +96,6 @@
   答完若「正在跑的就是這個資料夾」會 `start()` 重開，`-a`／`-na` 才真的生效。
 - 踩過的雷：彈窗條件不能只看 `trust === null`，讀檔還沒回來時也是 `null` → 每次重載都彈。
   現在多一個 `rpc.trustCheckedFor`（讀過哪個資料夾）當守門。
+- 「稍後再問」存 `settings`（localStorage）的 `trustSnoozed` 陣列，不進 `state.json`：
+  它只是「別再自動彈」，不是答案，混進 `trust` map 會讓 `null`（沒問過）與「跳過」分不出來。
+  真的答了（信任／不信任）就 `clearTrustSnooze()` 清掉；左欄那顆信任徽章永遠可以手動叫回彈窗。

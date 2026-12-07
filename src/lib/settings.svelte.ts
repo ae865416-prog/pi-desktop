@@ -27,6 +27,8 @@ type Stored = {
   /** px；沒有 = 流體（clamp），使用者拖過才有數字 */
   leftPaneWidth?: number | null;
   rightPaneWidth?: number | null;
+  /** 按過「稍後再問」的工作區（原字串）：那個資料夾不再自動彈信任詢問 */
+  trustSnoozed?: string[];
 };
 
 /**
@@ -117,10 +119,29 @@ function readStored(): Stored {
         typeof data.rightPaneWidth === "number" && Number.isFinite(data.rightPaneWidth)
           ? clampPaneWidth(data.rightPaneWidth, "right")
           : undefined,
+      trustSnoozed: Array.isArray(data.trustSnoozed)
+        ? data.trustSnoozed.filter(
+            (entry): entry is string => typeof entry === "string" && entry.trim().length > 0,
+          )
+        : undefined,
     };
   } catch {
     return {};
   }
+}
+
+/**
+ * 工作區路徑比對用的鍵：大小寫、`\\` 與 `/`、尾端分隔符都不計。
+ *
+ * 這裡**不做** canonicalize（webview 拿不到），所以只保證「同一串路徑寫法」會對上：
+ * 資料夾選擇器每次都回同一種寫法，夠用。
+ */
+function workspaceKey(path: string): string {
+  return path
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/\/+$/u, "")
+    .toLowerCase();
 }
 
 /** 舊版存的是 rem（14–120），換算成 px；新的一律就是 px */
@@ -143,6 +164,13 @@ class SettingsStore {
   /** `null` = 流體；數字 = 使用者拖過的固定 px */
   leftPaneWidth = $state<number | null>(null);
   rightPaneWidth = $state<number | null>(null);
+  /**
+   * 按過「稍後再問」的工作區。
+   *
+   * 為什麼進 settings：只活在記憶體的話，關掉程式再開又彈一次，等於沒回答。
+   * 真正的答案（信任／不信任）在 Rust 的 `state.json`，這裡只記「別再自動問」。
+   */
+  trustSnoozed = $state<string[]>([]);
 
   constructor() {
     const stored = readStored();
@@ -162,6 +190,7 @@ class SettingsStore {
       typeof stored.rightPaneWidth === "number"
         ? fromStored(stored.rightPaneWidth, "right")
         : null;
+    this.trustSnoozed = stored.trustSnoozed ?? [];
   }
 
   /** 左欄實際吃的寬度：拖過就 px，沒拖過交給 clamp 流體縮放 */
@@ -238,6 +267,30 @@ class SettingsStore {
     this.#persist();
   }
 
+  /** 這個工作區按過「稍後再問」嗎（開場要不要彈信任詢問就靠它） */
+  isTrustSnoozed(path: string | null): boolean {
+    if (!path) return false;
+    const key = workspaceKey(path);
+    return this.trustSnoozed.some((candidate) => workspaceKey(candidate) === key);
+  }
+
+  /** 記住「稍後再問」：關掉程式再開也不要再自動彈 */
+  snoozeTrust(path: string | null): void {
+    if (!path || this.isTrustSnoozed(path)) return;
+    this.trustSnoozed = [...this.trustSnoozed, path];
+    this.#persist();
+  }
+
+  /** 真的回答了（信任／不信任）就把「稍後再問」忘掉，下次改資料夾會重新問 */
+  clearTrustSnooze(path: string | null): void {
+    if (!path) return;
+    const key = workspaceKey(path);
+    const next = this.trustSnoozed.filter((candidate) => workspaceKey(candidate) !== key);
+    if (next.length === this.trustSnoozed.length) return;
+    this.trustSnoozed = next;
+    this.#persist();
+  }
+
   /** 雙擊分隔條：回到流體寬度（跟著視窗縮放） */
   resetPaneWidth(side: PaneSide): void {
     if (side === "left") {
@@ -262,6 +315,7 @@ class SettingsStore {
       rightPaneActive: this.rightPaneActive,
       leftPaneWidth: this.leftPaneWidth,
       rightPaneWidth: this.rightPaneWidth,
+      trustSnoozed: this.trustSnoozed,
     };
     try {
       globalThis.localStorage?.setItem(KEY, JSON.stringify(body));

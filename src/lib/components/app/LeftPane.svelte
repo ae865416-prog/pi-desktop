@@ -61,10 +61,13 @@
   });
 
   // 沒問過信任的資料夾就彈一次（不問的話專案 extensions／skills 會被 pi 默默跳過）；
-  // 要等信任真的讀回來（`trustCheckedFor`）才判斷，不然「還在讀」會誤彈
+  // 要等信任真的讀回來（`trustCheckedFor`）才判斷，不然「還在讀」會誤彈。
+  // 按過「稍後再問」的（存在 settings，關程式也算數）就不再自動彈，改由下面的 trust
+  // 徽章手動叫回來。
   $effect(() => {
     const cwd = rpc.cwd ?? settings.workspace;
     if (!cwd || rpc.trust !== null || rpc.trustCheckedFor !== cwd) return;
+    if (settings.isTrustSnoozed(cwd)) return;
     if (trustAskedFor === cwd) return;
     trustAskedFor = cwd;
     trustError = null;
@@ -102,6 +105,8 @@
     trustError = null;
     try {
       await rpc.setTrust(trusted, target);
+      // 真的回答了：把「稍後再問」忘掉，下次重選這個資料夾會重新問
+      settings.clearTrustSnooze(target ?? null);
       trustOpen = false;
       // 剛選完資料夾還沒開會話（或剛剛因為沒答案而停下）就把 pi 拉起來
       if (target && !rpc.running && settings.workspace === target) await startSession();
@@ -303,7 +308,11 @@
             <span>未信任（專案資源不載入）</span>
           {:else}
             <ShieldQuestion class="size-3" />
-            <span>還沒問過信任</span>
+            {#if settings.isTrustSnoozed(workspace)}
+              <span>稍後再問（這次先跳過）</span>
+            {:else}
+              <span>還沒問過信任</span>
+            {/if}
           {/if}
         </button>
       {/if}
@@ -489,8 +498,12 @@
           size="sm"
           disabled={trustBusy}
           onclick={() => {
+            const cwd = rpc.cwd ?? settings.workspace;
+            // 「稍後再問」寫進 settings：只活在這個視窗的話，關掉再開又彈一次等於沒回答
+            settings.snoozeTrust(cwd);
+            trustError = null;
             trustOpen = false;
-            trustAskedFor = null;
+            trustAskedFor = cwd;
           }}
         >
           稍後再問

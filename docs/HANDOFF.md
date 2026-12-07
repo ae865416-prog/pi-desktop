@@ -8,6 +8,7 @@
 - **中欄標題列接上會話標題**：`CenterPane.svelte` 的 `sessionTitle` 拿 `rpc.sessionFile` 去 `rpc.sessions` 對（不用 `sessionPath` —— `/new` 之後它還指著舊檔）；長標題 `min-w-0 flex-1 truncate`、「待命」徽章 `shrink-0`，否則會被壓成直排兩行。
 - **對話區智慧貼底**：`MessageList.svelte` 用 `ResizeObserver` 盯內層高度（串流時訊息數不變、高度一直長，盯 `items` 會漏），`isAtBottom` 只在距離 ≤ 48px 時跟，自己造成的捲動用 `autoScrolling` 擋掉；往上翻時底部冒「回到底部」鈕；使用者自己送訊息無條件貼底。
 - 右欄分頁 `kind`：`file`（檔案總管＋唯讀檢視）／`diff`／`browser`／`ops`（變更）／`git`，上限 8 頁，狀態存 `settings.rightPaneTabs`；`file` 分頁點檔走 `rightPane.openFileInTab(id, path)`。
+- **「稍後再問」活過關程式了**：存 `settings.trustSnoozed`（localStorage，按路徑比、忽略大小寫與分隔符），彈窗條件多一條 `settings.isTrustSnoozed(cwd)`；真的答了才 `clearTrustSnooze()`。實機驗過：跳過後重載不再彈、換資料夾照彈、答完徽章變「已信任專案資源」。
 
 ## 下一步
 
@@ -20,7 +21,6 @@
 - 檔案總管換工作區不自動重掃；大 repo 首次掃描沒有進度顯示。
 - 分頁沒有「全部關掉／重開上次關掉的」。
 - 會話清單沒有搜尋與時間分組，`list_sessions` 直接截 50 筆；刪會話一次只能一筆。
-- 信任的「稍後再問」只活到這次視窗關掉，該記進 `settings`。
 - `browser` 分頁 dev server 中途掛掉要自己按重新載入。
 - `docs/adr/0010-run-control.md`（送出／停止同一顆按鈕）已決定未實作。
 
