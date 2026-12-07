@@ -222,8 +222,15 @@
         </button>
       {/if}
       <span class="truncate">整輪交付 {changes.totals.files} 個檔</span>
-      <span class="ml-auto shrink-0 tabular-nums text-diff-add">+{changes.totals.added}</span>
-      <span class="shrink-0 tabular-nums text-diff-del">−{changes.totals.removed}</span>
+      {#if changes.totals.added > 0}
+        <span class="ml-auto shrink-0 tabular-nums text-diff-add">+{changes.totals.added}</span>
+      {/if}
+      {#if changes.totals.removed > 0}
+        <span
+          class="shrink-0 tabular-nums text-diff-del {changes.totals.added > 0 ? '' : 'ml-auto'}"
+          >−{changes.totals.removed}</span
+        >
+      {/if}
     </div>
 
     <div class="min-h-0 flex-1 overflow-y-auto px-1 py-1.5">

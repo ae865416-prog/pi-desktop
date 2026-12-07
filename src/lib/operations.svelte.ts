@@ -202,8 +202,10 @@ class OperationsStore {
           path: op.path,
           category: categorizePath(op.path),
           status: deleted ? "deleted" : op.kind === "write" ? "added" : "modified",
-          added: op.added,
-          removed: op.removed,
+          // 被刪掉的檔整份都沒了：操作紀錄的 +N −N 只是它「生前」被改過幾行，
+          // 拿去當交付行數會跟 diff 對不起來（點進去是 −整個檔），所以歸零不顯示
+          added: deleted ? 0 : op.added,
+          removed: deleted ? 0 : op.removed,
           edits: 1,
           patch: op.patch,
           at: op.at,
@@ -211,8 +213,10 @@ class OperationsStore {
         continue;
       }
       existing.edits += 1;
-      existing.added += op.added;
-      existing.removed += op.removed;
+      if (!deleted) {
+        existing.added += op.added;
+        existing.removed += op.removed;
+      }
       if (!deleted && op.kind === "write") existing.status = "added";
       if (!existing.patch && op.patch) existing.patch = op.patch;
     }
