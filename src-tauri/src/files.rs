@@ -107,6 +107,23 @@ pub fn read_workspace_file(workspace: String, path: String) -> Result<FileSlice,
     })
 }
 
+/// 一批路徑「還在不在」：只回布林，不吐內容。
+///
+/// 為什麼不讓前端直接試讀：`read_workspace_file` 對不存在的檔是 Err，前端得比對
+/// 錯誤字串才知道是「本輪刪掉了」還是「讀不到」；而 Windows 的 `os error 2` 又跟
+/// 權限錯誤混在一起。這裡一次問完整批，語意不會歪，也不用為了「還在不在」讀 2MB。
+#[tauri::command]
+pub fn workspace_paths_exist(workspace: String, paths: Vec<String>) -> Result<Vec<bool>, String> {
+    let root = fs::canonicalize(&workspace).map_err(|e| format!("工作區打不開：{e}"))?;
+    Ok(paths
+        .iter()
+        .map(|path| match resolve_in_workspace(&root, path) {
+            Ok(target) => target.is_file(),
+            Err(_) => false,
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,6 +165,22 @@ mod tests {
         assert_eq!(slice.text, "export const a = 1;\n");
         assert_eq!(slice.lines, 1);
         assert!(!slice.truncated);
+    }
+
+    #[test]
+    fn paths_exist_reports_missing_files_as_false() {
+        let temp = TempWorkspace::new("exists");
+        let root = temp.path().to_string_lossy().into_owned();
+        let flags = workspace_paths_exist(
+            root,
+            vec![
+                "src/main.ts".into(),
+                "src/gone.ts".into(),
+                "../outside.txt".into(),
+            ],
+        )
+        .expect("應該要問得到");
+        assert_eq!(flags, vec![true, false, false]);
     }
 
     #[test]

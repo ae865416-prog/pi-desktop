@@ -111,6 +111,59 @@ pub fn git_changes(workspace: String) -> Result<Vec<ChangeEntry>, String> {
     Ok(entries)
 }
 
+/// 路徑的「小寫、`/` 分隔、去掉 `\\?\` 前綴」版本，只拿來比對用。
+fn lowered_root(root: &Path) -> String {
+    let text = root.to_string_lossy().replace('\\', "/");
+    text.strip_prefix("//?/").unwrap_or(&text).to_lowercase()
+}
+
+/// 把使用者給的路徑化成「相對工作區、`/` 分隔」的**字面**路徑（不碰磁碟）。
+///
+/// `resolve_in_workspace` 靠 `canonicalize` 擋逃逸，但檔案被刪掉時 canonicalize 一定失敗，
+/// 而「刪掉的那份 patch」正是我們最想拿的。這裡純字串處理：吃 `.`、拒 `..` 爬出工作區、
+/// 磁碟機代號忽略大小寫。權限把關留給呼叫端（`ls-files --error-unmatch`）。
+fn lexical_relative(root: &Path, path: &str) -> Result<String, String> {
+    let raw = path.trim().replace('\\', "/");
+    if raw.is_empty() {
+        return Err("路徑是空的".into());
+    }
+    let is_absolute = raw.starts_with('/') || raw.get(1..2) == Some(":");
+    let rest = if is_absolute {
+        // Windows 的 canonicalize 會多一層 `\\?\`（轉成 `/` 後是 `//?/`），要先鈍掉
+        let lower_raw = raw.to_lowercase();
+        let strip = |root: &Path| -> Option<String> {
+            let text = root.to_string_lossy().replace('\\', "/");
+            let text = text.strip_prefix("//?/").unwrap_or(&text).to_string();
+            let prefix = format!("{}/", text.to_lowercase());
+            // 大小寫只可能差在磁碟機代號（ASCII），byte 長度不會跑掉
+            lower_raw.strip_prefix(&prefix).map(|_| raw[prefix.len()..].to_string())
+        };
+        match strip(root).or_else(|| strip(&root.canonicalize().unwrap_or_else(|_| root.to_path_buf()))) {
+            Some(rest) => rest,
+            None if lower_raw == lowered_root(root) => return Err("這是工作區本身，不是檔案".into()),
+            None => return Err(format!("超出工作區範圍，拒絕讀取：{path}")),
+        }
+    } else {
+        raw
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for part in rest.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if parts.pop().is_none() {
+                    return Err(format!("超出工作區範圍，拒絕讀取：{path}"));
+                }
+            }
+            other => parts.push(other),
+        }
+    }
+    if parts.is_empty() {
+        return Err("路徑是空的".into());
+    }
+    Ok(parts.join("/"))
+}
+
 /// 某個檔案的 unified patch（右欄 diff 直接吃這份）。
 #[tauri::command]
 pub fn git_diff(workspace: String, path: String) -> Result<String, String> {
@@ -122,14 +175,25 @@ pub fn git_diff(workspace: String, path: String) -> Result<String, String> {
         return Err(NOT_A_REPO.to_string());
     }
     // 先過工作區閘門（擋 `..` / 絕對路徑逃逸），再轉回相對路徑給 git
-    let target = resolve_in_workspace(root, &path)?;
-    // Windows 上 canonicalize 會回 `\\?\C:\...`，跟原始 root 不同型，兩邊都正規化再比
-    let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    let relative = target
-        .strip_prefix(&canonical_root)
-        .map_err(|_| format!("路徑不在工作區內：{path}"))?
-        .to_string_lossy()
-        .replace('\\', "/");
+    // 檔案已經被刪掉時 canonicalize 一定失敗 —— 但 git 還能給「刪掉的那份 patch」，
+    // 所以退回字面比對，再由下面的 `ls-files` 確認它本來就是 git 追蹤的檔。
+    let (relative, on_disk) = match resolve_in_workspace(root, &path) {
+        Ok(target) => {
+            // Windows 上 canonicalize 會回 `\\?\C:\...`，跟原始 root 不同型，兩邊都正規化再比
+            let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+            let relative = target
+                .strip_prefix(&canonical_root)
+                .map_err(|_| format!("路徑不在工作區內：{path}"))?
+                .to_string_lossy()
+                .replace('\\', "/");
+            (relative, true)
+        }
+        Err(error) => match lexical_relative(root, &path) {
+            Ok(relative) => (relative, false),
+            // 連字面上都不在工作區：原本那個錯誤才有意義
+            Err(_) => return Err(error),
+        },
+    };
 
     let tracked = run_git(root, &["ls-files", "--error-unmatch", "--", &relative]).is_ok();
     if tracked {
@@ -152,6 +216,11 @@ pub fn git_diff(workspace: String, path: String) -> Result<String, String> {
     }
 
     // 沒被追蹤的新檔：git 不會給 patch，這裡自己組一份（整份都是新增行）
+    if !on_disk {
+        // 沒被追蹤、磁碟上也沒有 → 本輪新建又刪掉，對交付來說是零淨變更
+        return Ok(String::new());
+    }
+    let target = resolve_in_workspace(root, &path)?;
     let text = std::fs::read_to_string(&target).map_err(|e| format!("讀不到檔案：{e}"))?;
     let mut lines: Vec<&str> = text.split('\n').collect();
     if lines.last() == Some(&"") {
@@ -463,6 +532,65 @@ pub fn git_commit_file_patch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 刪掉的追蹤檔也要拿得到 patch；本輪新建又刪掉（沒追蹤）→ 空字串。
+    #[test]
+    fn deleted_files_get_a_patch_or_nothing() {
+        let dir = std::env::temp_dir().join(format!("pi-desktop-git-del-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.to_string_lossy().into_owned();
+        let setup = |args: &[&str]| {
+            assert!(
+                Command::new("git")
+                    .arg("-C")
+                    .arg(&dir)
+                    .args(args)
+                    .status()
+                    .expect("git 應該要有裝")
+                    .success(),
+                "git {args:?} failed"
+            );
+        };
+        setup(&["init", "-q"]);
+        setup(&["config", "user.email", "t@example.com"]);
+        setup(&["config", "user.name", "t"]);
+        std::fs::write(dir.join("gone.txt"), "one\ntwo\n").unwrap();
+        setup(&["add", "gone.txt"]);
+        setup(&["commit", "-qm", "init"]);
+        std::fs::remove_file(dir.join("gone.txt")).unwrap();
+
+        // canonicalize 對刪掉的檔一定失敗，這裡要還能拿到「刪掉的那份 patch」
+        let patch = git_diff(root.clone(), "gone.txt".into()).expect("刪掉的檔也要拿得到 patch");
+        assert!(patch.contains("-one"), "patch 應該要是刪除：{patch}");
+
+        // 沒被追蹤、磁碟上也沒有 → 本輪新建又刪掉，沒有淨變更
+        assert_eq!(
+            git_diff(root, "never-tracked.txt".into()).unwrap(),
+            "",
+            "沒追蹤又不在磁碟上 → 沒有 patch"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lexical_relative_normalizes_and_rejects_escapes() {
+        let root = std::env::temp_dir().join("pi-desktop-lex");
+        let _ = std::fs::create_dir_all(&root);
+        assert_eq!(
+            lexical_relative(&root, "./src/main.ts").unwrap(),
+            "src/main.ts"
+        );
+        assert_eq!(
+            lexical_relative(&root, "src\\main.ts").unwrap(),
+            "src/main.ts"
+        );
+        assert!(lexical_relative(&root, "../escape.txt").is_err());
+        assert!(lexical_relative(&root, "").is_err());
+        let inside = format!("{}\\src\\a.ts", root.to_string_lossy());
+        assert_eq!(lexical_relative(&root, &inside).unwrap(), "src/a.ts");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn changes_on_non_repo_is_flagged() {

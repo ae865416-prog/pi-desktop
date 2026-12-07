@@ -8,15 +8,18 @@
  * 資料來源就是 `rpc.items` 裡的 tool 呼叫 —— 不另外快取，因為會話重播、重新載入
  * 靠的就是同一份。
  */
+import { invoke } from "@tauri-apps/api/core";
+
 import { patchStat } from "$lib/diff.js";
 import { rpc } from "$lib/rpc.svelte.js";
+import { settings } from "$lib/settings.svelte.js";
 
 export type OpKind = "read" | "write" | "edit";
 
 /** 檔案分類：交接／規格文檔（doc） vs 程式碼與設定（code） */
 export type FileCategory = "doc" | "code";
-/** 會話結束時這個檔的狀態：A＝新增、M＝修改 */
-export type FileStatus = "added" | "modified";
+/** 會話結束時這個檔的狀態：A＝新增、M＝修改、D＝被這一輪刪掉 */
+export type FileStatus = "added" | "modified" | "deleted";
 
 /** 算文檔的副檔名（不分大小寫） */
 const DOC_EXTENSIONS = [".md", ".mdx", ".txt", ".rst"];
@@ -59,7 +62,7 @@ export type DocEntry = {
   path: string;
   /** doc＝交接／規格文檔，code＝程式碼與設定 */
   category: FileCategory;
-  /** added＝這一輪才建檔，modified＝本來的檔被改 */
+  /** added＝這一輪才建檔，modified＝本來的檔被改，deleted＝本來的檔被這一輪刪掉 */
   status: FileStatus;
   /** 累計新增行數 */
   added: number;
@@ -92,6 +95,18 @@ function byteSize(text: string | undefined): number {
 }
 
 class OperationsStore {
+  /**
+   * 磁碟上已經不存在的檔（本輪刪掉或改名），鍵是 agent 給的原始路徑。
+   *
+   * 為什麼需要這個：`read_workspace_file` 對刪掉的檔只會回「os error 2」，
+   * 清單上永遠是「未載入」＋一顆看起來像當掉的錯誤訊息。
+   */
+  #missing = new Set<string>();
+  /** `#missing` 裡「HEAD 本來就有這個檔」的那些 —— 這些才是 D，其餘算零淨變更 */
+  #deleted = new Set<string>();
+  /** 上面兩個是普通 Set（用起來簡單），靠這顆計數器讓 Svelte 知道要重算 */
+  #diskVersion = $state(0);
+
   /** 每一次操作一列，新的在上面 */
   get all(): Operation[] {
     const out: Operation[] = [];
@@ -172,16 +187,21 @@ class OperationsStore {
    * 只留最新狀態（A／M）與累計 Diff。
    */
   get documents(): DocEntry[] {
+    // 磁碟狀態變了也要重算（`#missing` 本身不是 $state）
+    void this.#diskVersion;
     const map = new Map<string, DocEntry>();
     // `all` 是新的在上面：第一次遇到就是這個檔最後一次被動
     for (const op of this.all) {
       if (op.kind === "read") continue;
+      // 本輪新建又刪掉（HEAD 也沒有）→ 對交付零淨變更，不要留在清單上
+      if (this.#missing.has(op.path) && !this.#deleted.has(op.path)) continue;
+      const deleted = this.#deleted.has(op.path);
       const existing = map.get(op.path);
       if (!existing) {
         map.set(op.path, {
           path: op.path,
           category: categorizePath(op.path),
-          status: op.kind === "write" ? "added" : "modified",
+          status: deleted ? "deleted" : op.kind === "write" ? "added" : "modified",
           added: op.added,
           removed: op.removed,
           edits: 1,
@@ -193,10 +213,85 @@ class OperationsStore {
       existing.edits += 1;
       existing.added += op.added;
       existing.removed += op.removed;
-      if (op.kind === "write") existing.status = "added";
+      if (!deleted && op.kind === "write") existing.status = "added";
       if (!existing.patch && op.patch) existing.patch = op.patch;
     }
     return [...map.values()];
+  }
+
+  /** 這個檔已經不在磁碟上了 */
+  isMissing(path: string): boolean {
+    return this.#missing.has(path);
+  }
+
+  /** 被這一輪刪掉的既有檔（HEAD 有它、磁碟上沒了） */
+  isDeleted(path: string): boolean {
+    return this.#deleted.has(path);
+  }
+
+  /** 本輪新建又刪掉 → 清單上不該出現 */
+  isCancelled(path: string): boolean {
+    return this.#missing.has(path) && !this.#deleted.has(path);
+  }
+
+  /** 讀檔噴「不存在」時呼叫：先記成 missing，D 與否留給 `refreshDiskState()` 判 */
+  markMissing(path: string): void {
+    if (this.#missing.has(path)) return;
+    this.#missing.add(path);
+    this.#diskVersion += 1;
+  }
+
+  /** 有 HEAD 證據（git 給了刪除 patch）才升成 D */
+  markDeleted(path: string): void {
+    this.#missing.add(path);
+    if (this.#deleted.has(path)) return;
+    this.#deleted.add(path);
+    this.#diskVersion += 1;
+  }
+
+  /**
+   * 重新問一次磁碟：哪些交付檔還在、哪些被刪掉了。
+   *
+   * 刪掉的那些再問 git：`git_diff` 回得了刪除 patch＝HEAD 本來有它（D），
+   * 回空字串＝本輪新建又刪除（`src-tauri/src/git.rs` 的 `on_disk === false` 那條），
+   * 兩者分出來才不會把「先建後刪」誤標成 D。
+   */
+  async refreshDiskState(): Promise<void> {
+    const workspace = rpc.cwd ?? settings.workspace;
+    const paths = [...new Set(this.all.filter((op) => op.kind !== "read").map((op) => op.path))];
+    if (!workspace || paths.length === 0) {
+      this.#diskVersion += 1;
+      return;
+    }
+
+    let flags: boolean[];
+    try {
+      flags = await invoke<boolean[]>("workspace_paths_exist", { workspace, paths });
+    } catch {
+      // 問不到就維持現狀，不要亂把清單刪光
+      return;
+    }
+
+    const missing = new Set<string>();
+    paths.forEach((path, index) => {
+      if (!flags[index]) missing.add(path);
+    });
+
+    const deleted = new Set<string>();
+    await Promise.all(
+      [...missing].map(async (path) => {
+        try {
+          const patch = await invoke<string>("git_diff", { workspace, path });
+          if (patch.trim()) deleted.add(path);
+        } catch {
+          // 不是 repo／檔案本來就沒追蹤 → 當成零淨變更
+        }
+      }),
+    );
+
+    this.#missing = missing;
+    this.#deleted = deleted;
+    this.#diskVersion += 1;
   }
 
   /** 只留文檔（交接／規格） */

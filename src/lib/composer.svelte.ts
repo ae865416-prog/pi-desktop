@@ -18,6 +18,18 @@ class ComposerStore {
     this.fillTick += 1;
   }
 
+  /**
+   * 把檔案以 `@絕對路徑` 接到草稿尾巴 —— 「📎 附加」按鈕與檔案列右鍵共用這一條，
+   * 兩邊的路徑格式、空行處理、聚焦行為才會完全一致。
+   */
+  attach(paths: string[]): void {
+    const list = paths.map((path) => path.trim()).filter((path) => path.length > 0);
+    if (!list.length) return;
+    const block = list.map((path) => `@${path}`).join("\n");
+    this.draft = this.draft.trimEnd() ? `${this.draft.trimEnd()}\n${block}` : block;
+    this.fillTick += 1;
+  }
+
   clear(): void {
     this.draft = "";
   }

@@ -6,7 +6,7 @@
  */
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { MergeView } from "@codemirror/merge";
-import { EditorState } from "@codemirror/state";
+import { EditorState, type Extension } from "@codemirror/state";
 import { EditorView, lineNumbers } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import { languageExtension } from "$lib/diff.js";
@@ -97,6 +97,32 @@ export async function mountViewer(
   text: string,
 ): Promise<MountedViewer> {
   const language = await languageExtension(path);
+  return createView(parent, text, language, path);
+}
+
+/**
+ * 真的把 EditorView 掛上去。
+ *
+ * 語言包（沒裝的副檔名、載不到的 chunk）不該讓整個內容區空白，所以掛失敗就
+ * 拿掉語言高彩再掛一次純文字；連純文字都掛不起來才把錯誤丟給呼叫端去顯示原文。
+ */
+function createView(
+  parent: HTMLElement,
+  text: string,
+  language: Extension[],
+  path: string,
+): MountedViewer {
+  try {
+    return newView(parent, text, language);
+  } catch (error) {
+    if (language.length === 0) throw error;
+    console.warn(`[codemirror] ${path} 語言載入失敗，退回純文字`, error);
+    parent.replaceChildren();
+    return newView(parent, text, []);
+  }
+}
+
+function newView(parent: HTMLElement, text: string, language: Extension[]): MountedViewer {
   const view = new EditorView({
     parent,
     state: EditorState.create({

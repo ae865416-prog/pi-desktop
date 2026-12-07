@@ -96,10 +96,7 @@
       (path): path is string => typeof path === "string" && path.length > 0,
     );
     if (!paths.length) return;
-    const block = paths.map((path) => `@${path}`).join("\n");
-    composer.draft = composer.draft.trimEnd() ? `${composer.draft.trimEnd()}\n${block}` : block;
-    await tick();
-    textarea?.focus();
+    composer.attach(paths);
   }
 
   function onModelChange(key: string): void {

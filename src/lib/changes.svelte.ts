@@ -13,9 +13,10 @@
  */
 import { invoke } from "@tauri-apps/api/core";
 import { parseUnifiedPatch, type DiffSides } from "$lib/diff.js";
-import { operations, type DocEntry, type FileCategory } from "$lib/operations.svelte.js";
+import { operations, type DocEntry, type FileCategory, type FileStatus } from "$lib/operations.svelte.js";
 import { rpc } from "$lib/rpc.svelte.js";
 import { MAX_RIGHT_PANE_WIDTH, MIN_RIGHT_PANE_WIDTH, settings } from "$lib/settings.svelte.js";
+import { friendlyFileError } from "$lib/workspacePath.js";
 
 /** diff＝看紅綠差異，clean＝看純內容（文檔會渲染 markdown） */
 export type ViewMode = "diff" | "clean";
@@ -193,13 +194,17 @@ class ChangesStore {
       next.text = fileResult.value.text;
       next.truncated = fileResult.value.truncated;
     } else {
-      next.error = messageOf(fileResult.reason);
+      // 讀不到就是磁碟上沒這個檔（本輪刪掉或改名）：記起來，清單才不會一直卡在「未載入」
+      next.error = friendlyFileError(messageOf(fileResult.reason));
+      operations.markMissing(path);
     }
 
     if (diffResult.status === "fulfilled") {
       const patch = diffResult.value;
       if (patch.trim()) {
         next.diff = { path, patch, sides: parseUnifiedPatch(patch) };
+        // 檔案讀不到但 git 給了 patch（含刪除 patch）→ 這是「本來就有、被這一輪刪掉」的檔
+        if (next.text === null) operations.markDeleted(path);
       } else {
         // 工作區對 HEAD 沒差異（通常＝這輪的變更已經 commit 完）→ 退回本會話自己的紀錄
         const fallback = operations.sessionPatch(path, next.text);
@@ -236,8 +241,9 @@ class ChangesStore {
   }
 }
 
-/** 智慧預設：改過的程式碼看 diff，文檔與全新檔案看純內容（交接文件要讀得下去） */
-export function smartMode(category: FileCategory, status: "added" | "modified"): ViewMode {
+/** 智慧預設：改過的程式碼、被刪掉的檔看 diff，文檔與全新檔案看純內容（交接文件要讀得下去） */
+export function smartMode(category: FileCategory, status: FileStatus): ViewMode {
+  if (status === "deleted") return "diff";
   return category === "code" && status === "modified" ? "diff" : "clean";
 }
 

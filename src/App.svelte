@@ -4,6 +4,7 @@
   import CenterPane from "$lib/components/app/CenterPane.svelte";
   import LeftPane from "$lib/components/app/LeftPane.svelte";
   import RightPane from "$lib/components/app/RightPane.svelte";
+  import Toaster from "$lib/components/app/Toaster.svelte";
   import * as Sheet from "$lib/components/ui/sheet/index.js";
   import { rpc } from "$lib/rpc.svelte.js";
   import { rightPane } from "$lib/rightPane.svelte.js";
@@ -85,4 +86,6 @@
       <RightPane />
     {/if}
   </div>
+  <!-- 全域 Toast（複製路徑這類一次性回饋），掛在最上層才不會被側欄裁掉 -->
+  <Toaster />
 </div>

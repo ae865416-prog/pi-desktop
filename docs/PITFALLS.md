@@ -22,11 +22,16 @@
 - **bash（MSYS）裡 `taskkill` 的旗標會被打成路徑**：`taskkill /F /PID <pid>` 會回一堆亂碼或静默失敗，要寫 `taskkill //F //PID <pid>`；殺完用 `tasklist | grep <name>` 驗一次（安靜不代表死了，我就被舊的 webview 鎖住 exe 而 cargo 寫不進去）。
 - **dev 版 exe 同時只能跑一份**：網頁資料夾被佔住時，第二份會 `failed to create webview: HRESULT(0x8007139F)`。想帶 `--remote-debugging-port` 就得先把舊的那份（`tasklist | grep pi-desktop`）殺乾淨，再用 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=... npx tauri dev`（直接跑 exe 會因為少了 devUrl 的前置環境而失敗）。
 
+- **bits-ui 的 callback 是小颙峰，寫錯大小寫完全静默**：`ContextMenu.Item` 是 `onSelect`（內部 `this.opts.onSelect.current(...)`），寫成 `onselect` 不會報錯、選單照樣彈、點下去只會關起來什麼都不做 —— 症狀像「五個動作全壞」但其實一個都沒接上。同類坑：`onOpenChange`／`onValueChange`。Svelte 5 原生事件才是全小寫（`onclick`），兩套不要混。
+- **被刪掉的檔讀磁碟一定炸（`os error 2`）**：`read_workspace_file` 是 `Err`，`git_diff` 裡面的 `resolve_in_workspace` 靠 `canonicalize` 擋逃逸，檔不在磁碟上就一併失敗 —— 但我們最想拿的正好是「刪掉前的內容」。現在 `src-tauri/src/git.rs` 的 `lexical_relative()` 純字串（不碰磁碟）算出相對路徑，再請 `ls-files --error-unmatch` 確認它本來是追蹤檔，才會拿到刪除 patch；沒追蹤又不在磁碟上就回空字串，前端就當「零淨變更」直接不顯示。前端也**不要**拿錯誤字串比對「是不是不存在」，問 `workspace_paths_exist`（回傳布林、不吐內容）。
+
 ## 想看 UI 的狀態
 
+- **不用開 Tauri 也能驗元件**：`npm run dev` 起來後，在專案根目錄丟一個 `tmp-*.svelte` ＋ `tmp-*.html`（`mount(Comp, { target })`），`chrome --headless=new --dump-dom http://localhost:1420/tmp-x.html` 抓 DOM（驗 bits-ui 浮層有沒有 portal 出來、class 對不對）、`--screenshot=/tmp/x.png --window-size=260,140` 抓版型（驗列項會不會被擠爆）。UI 事故（`ContextMenu` 沒彈、`+N −M` 排版歪）先這樣查，比開實機快。用完記得刪暫存檔，不然 `svelte-check` 會去掃它。
 - dev 時 `window.__piDesktop = { rightPane, rpc, settings, operations, changes, … }`（`src/main.ts`），配 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222` 開 exe，再用 `tmp/cdp.mjs`（`tmp/` 已 ignore）：
   - `node tmp/cdp.mjs '<js 表達式>' out.png` — 在頁面裡執行並可順便截圖
   - 驗收腳本：`scripts/check-models.mjs [level]`、`scripts/check-gate.mjs readonly|confirm|full "<prompt>"`
+- **CodeMirror 掛不起來不能留白**：語言包（`languageExtension()` 的動態 import）失敗只會回 `[]`，但 `EditorView`／`EditorState` 真的拋錯時整個內容區就一片空白，看起來像「這個檔打不開」。`src/lib/codemirror.ts` 的 `createView()` 現在會退掉語言再掛一次純文字，`ChangesPane.svelte` 還有一層 `viewerFailed` → `<pre>` 原文，加上「還沒讀到內容」的保險字。新分支不要自己再包 `{:else}` 空節點。
 - **`.cm-mergeView` 只能吃全域 CSS**：`@codemirror/merge` 自己給 `.cm-mergeView { overflow-y: auto }`，卻同時對裡面的 `.cm-editor` 下 `height: auto !important; overflow-y: visible !important`，高度完全是宿主責任 —— 沒給就是內容往外爆、被外層 `overflow-hidden` 裁掉（症狀：diff 上下左右都捲不動）。而 `EditorView.theme()` 與 `EditorView.baseTheme()` 寫的 `.cm-mergeView` 都會被加成 `.ͼ1 .cm-mergeView`（`.ͼ1` 那顆 class 在 `.cm-editor` 上，`.cm-mergeView` 是它的**父層**）→ 永遠不命中。正解：`src/app.css` 裡的全域 `.cm-mergeView { height: 100% }`。
 - **單欄 diff 的雙欄行號要自己算**：git patch 的 hunk 裡有兩種行號，context 兩個一起 `+1`、`-` 只加舊、`+` 只加新（`src/lib/diff.ts` 的 `parseUnifiedPatch` 直接吐 `rows: UnifiedRow[]`，每列帶 `oldNo`／`newNo`）。不要拿「陣列 index」或「新檔行號」回頭湊舊行號，遇到連續 `-` 一定跳號。CodeMirror 的 `unifiedMergeView` 只有單一 gutter，做不到雙欄，所以單欄改成 `UnifiedDiff.svelte` 純 HTML 渲染；折行對齊靠外層 `items-start`（程式碼折三行時行號仍貼第一行）。
 - **tok/s 要從第一個 token 起算**：`send → agent_start → 第一個 delta` 這段是 TTFT（預填充＋排隊），把它算進分母速度一定失真。`rpc.svelte.ts` 的計法是 `runFirstTokenAt`（第一個 `text_delta`／`thinking_delta` 才設）＋`generationSeconds`（有 `runEndedAt` 就用它定住），token 數優先序是「`timings.predicted_per_second` → pi 回報的 `usage.output` 增量 → 中文 1.8 字/token、其他 4 字/token 的字元估算」。**不要**用 `Date.now()` 直接算在 getter 裡：Svelte 不會知道要重算，要嘛讀一個每 200ms 更新的 `generationNow`，要嘛用較新的那個時間點（兩者取 max）。

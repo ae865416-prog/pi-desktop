@@ -1,21 +1,36 @@
 <script lang="ts">
   import ChevronDown from "@lucide/svelte/icons/chevron-down";
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
+  import Clipboard from "@lucide/svelte/icons/clipboard";
   import Code from "@lucide/svelte/icons/code";
+  import ExternalLink from "@lucide/svelte/icons/external-link";
   import FileText from "@lucide/svelte/icons/file-text";
+  import FolderOpen from "@lucide/svelte/icons/folder-open";
+  import Paperclip from "@lucide/svelte/icons/paperclip";
   import PanelLeftClose from "@lucide/svelte/icons/panel-left-close";
   import PanelLeftOpen from "@lucide/svelte/icons/panel-left-open";
   import X from "@lucide/svelte/icons/x";
+  import { openPath, revealItemInDir } from "@tauri-apps/plugin-opener";
   import Collapsible from "$lib/components/ui/collapsible/collapsible.svelte";
   import CollapsibleContent from "$lib/components/ui/collapsible/collapsible-content.svelte";
   import CollapsibleTrigger from "$lib/components/ui/collapsible/collapsible-trigger.svelte";
+  import * as ContextMenu from "$lib/components/ui/context-menu/index.js";
   import { changes, LIST_COLUMN_WIDTH, type ViewMode } from "$lib/changes.svelte.js";
+  import { composer } from "$lib/composer.svelte.js";
   import UnifiedDiff from "$lib/components/app/UnifiedDiff.svelte";
   import { mountViewer, type MountedViewer } from "$lib/codemirror.js";
   import { renderMarkdown } from "$lib/markdown.js";
-  import type { DocEntry } from "$lib/operations.svelte.js";
+  import type { DocEntry, FileStatus } from "$lib/operations.svelte.js";
+  import { operations } from "$lib/operations.svelte.js";
   import { rightPane } from "$lib/rightPane.svelte.js";
   import { settings } from "$lib/settings.svelte.js";
+  import { toasts } from "$lib/toast.svelte.js";
+  import {
+    absoluteInWorkspace,
+    isMac,
+    nativePath,
+    relativeInWorkspace,
+  } from "$lib/workspacePath.js";
 
   /**
    * 「變更」分頁（ADR-0012）：整輪會話交付的檔案，分**文檔／程式碼**兩堆。
@@ -45,8 +60,119 @@
     changes.mode = mode;
   }
 
+  function messageOf(reason: unknown): string {
+    return reason instanceof Error ? reason.message : String(reason);
+  }
+
+  /** 右鍵 ①：引用到對話框（直接走「📎 附加」那條 `composer.attach`，格式完全一致） */
+  function quoteFile(file: DocEntry): void {
+    composer.attach([nativePath(absoluteInWorkspace(file.path) ?? file.path)]);
+  }
+
+  /** 右鍵 ②：在檔案總管／Finder 顯示（工作區前綴先驗一次才叫系統開） */
+  async function revealFile(file: DocEntry): Promise<void> {
+    const path = absoluteInWorkspace(file.path);
+    if (!path) {
+      toasts.show(`這個檔不在工作區裡，不能顯示：${file.path}`, "error");
+      return;
+    }
+    try {
+      await revealItemInDir(nativePath(path));
+    } catch (reason) {
+      toasts.show(`開不了檔案總管：${messageOf(reason)}`, "error");
+    }
+  }
+
+  /** 右鍵 ③：用預設應用程式開啟 */
+  async function openWithDefaultApp(file: DocEntry): Promise<void> {
+    const path = absoluteInWorkspace(file.path);
+    if (!path) {
+      toasts.show(`這個檔不在工作區裡，不能開啟：${file.path}`, "error");
+      return;
+    }
+    try {
+      await openPath(nativePath(path));
+    } catch (reason) {
+      toasts.show(`打不開這個檔：${messageOf(reason)}`, "error");
+    }
+  }
+
+  /** 剪貼簿：優先用 async API，被 webview 擋就退回 execCommand */
+  async function copyText(text: string): Promise<boolean> {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      try {
+        const area = document.createElement("textarea");
+        area.value = text;
+        area.style.position = "fixed";
+        area.style.opacity = "0";
+        document.body.appendChild(area);
+        area.select();
+        const ok = document.execCommand("copy");
+        area.remove();
+        return ok;
+      } catch {
+        return false;
+      }
+    }
+  }
+
+  /** 右鍵 ④⑤：複製相對／完整路徑（兩個都給 Toast） */
+  async function copyFilePath(file: DocEntry, kind: "relative" | "absolute"): Promise<void> {
+    const text =
+      kind === "absolute" ? (absoluteInWorkspace(file.path) ?? file.path) : relativeInWorkspace(file.path);
+    const ok = await copyText(text);
+    toasts.show(
+      ok ? `已複製${kind === "absolute" ? "完整" : "相對"}路徑：${text}` : "複製失敗，剪貼簿被擋住了",
+      ok ? "info" : "error",
+    );
+  }
+
+  /** 狀態徽章：A／M／D 三個代號＋顏色，清單與工具列共用 */
+  const STATUS_BADGE: Record<FileStatus, { label: string; tone: string; title: string }> = {
+    added: { label: "A", tone: "bg-emerald-500/15 text-emerald-500", title: "這一輪新增" },
+    modified: { label: "M", tone: "bg-amber-500/15 text-amber-500", title: "這一輪修改" },
+    deleted: { label: "D", tone: "bg-red-500/15 text-red-500", title: "這一輪刪掉（看得到刪除前的內容）" },
+  };
+
+  /** 檔案總管的說法看平台：macOS 叫 Finder */
+  const revealLabel = isMac() ? "在 Finder 中顯示" : "在檔案總管中顯示";
+
+  /**
+   * `Shift` ＋右鍵不攔，交回 WebView 預設選單（要看原始選單／除錯時用）。
+   * 在 window 的 capture 階段就 stopPropagation，bits-ui 的 trigger 就收不到。
+   */
+  $effect(() => {
+    const onCapture = (event: MouseEvent) => {
+      if (event.shiftKey) event.stopPropagation();
+    };
+    window.addEventListener("contextmenu", onCapture, { capture: true });
+    return () => window.removeEventListener("contextmenu", onCapture, { capture: true });
+  });
+
+  /**
+   * 清單上的檔有沒有被這一輪刪掉：一有新操作就重問一次磁碟。
+   *
+   * 只依賴 `operations.all.length` —— `refreshDiskState()` 會改自己的狀態，
+   * 拿 `documents` 當依賴會自己咬自己。
+   */
+  $effect(() => {
+    if (operations.all.length === 0) return;
+    void operations.refreshDiskState();
+  });
+
+  /** 正在看的那個檔從清單消失（本輪新建又刪掉）→ 收起來，不要留一個空殼 */
+  $effect(() => {
+    if (changes.open && changes.path && !current) changes.close();
+  });
+
   /** CodeMirror 唯讀檢視器（純內容模式的程式碼） */
   let host = $state<HTMLDivElement | null>(null);
+  /** 掛不起來（語言包爆掉、內容怪）就退回原文，不要留一片空白 */
+  let viewerFailed = $state(false);
+  let viewerError = $state<string | null>(null);
   $effect(() => {
     const element = host;
     const file = current;
@@ -59,12 +185,19 @@
     let viewer: MountedViewer | null = null;
     element.replaceChildren();
     const mount = async () => {
-      const mounted = await mountViewer(element, file.path, data.text ?? "");
-      if (!alive) {
-        mounted.destroy();
-        return;
+      try {
+        const mounted = await mountViewer(element, file.path, data.text ?? "");
+        if (!alive) {
+          mounted.destroy();
+          return;
+        }
+        viewer = mounted;
+        viewerFailed = false;
+        viewerError = null;
+      } catch (error) {
+        viewerFailed = true;
+        viewerError = messageOf(error);
       }
-      viewer = mounted;
     };
     void mount();
 
@@ -131,28 +264,57 @@
 
 {#snippet fileRow(file: DocEntry)}
   {@const active = changes.path === file.path}
-  <button
-    type="button"
-    class="group flex w-full items-center gap-1 rounded px-1.5 py-0.5 text-left text-[11px] transition-colors {active
-      ? 'bg-muted text-foreground'
-      : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground'}"
-    title={file.path}
-    onclick={() => changes.select(file.path)}
-  >
-    <span class="min-w-0 flex-1 truncate font-mono">{baseName(file.path)}</span>
-    <span
-      class="shrink-0 rounded-sm px-1 py-px text-[9px] leading-none font-medium {file.status === 'added'
-        ? 'bg-emerald-500/15 text-emerald-500'
-        : 'bg-amber-500/15 text-amber-500'}"
-      title={file.status === "added" ? "新增" : "修改"}
-    >
-      {file.status === "added" ? "A" : "M"}
-    </span>
-    {#if !narrow}
-      <span class="w-8 shrink-0 text-right tabular-nums text-[10px] text-diff-add">+{file.added}</span>
-      <span class="w-8 shrink-0 text-right tabular-nums text-[10px] text-diff-del">−{file.removed}</span>
-    {/if}
-  </button>
+  <ContextMenu.Root>
+    <ContextMenu.Trigger class="block">
+      <button
+        type="button"
+        class="group flex w-full items-center gap-1 rounded px-1.5 py-0.5 text-left text-[11px] transition-colors {active
+          ? 'bg-muted text-foreground'
+          : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground'}"
+        title="{file.path}（右鍵更多動作）"
+        onclick={() => changes.select(file.path)}
+      >
+        <span class="min-w-0 flex-1 truncate font-mono">{baseName(file.path)}</span>
+        {#if file.added > 0}
+          <span class="shrink-0 font-mono text-[11px] tabular-nums text-diff-add">+{file.added}</span>
+        {/if}
+        {#if file.removed > 0}
+          <span class="shrink-0 font-mono text-[11px] tabular-nums text-diff-del">−{file.removed}</span>
+        {/if}
+        <span
+          class="shrink-0 rounded-sm px-1 py-px text-[9px] leading-none font-medium {STATUS_BADGE[file.status]
+            .tone}"
+          title={STATUS_BADGE[file.status].title}
+        >
+          {STATUS_BADGE[file.status].label}
+        </span>
+      </button>
+    </ContextMenu.Trigger>
+    <ContextMenu.Content class="min-w-44">
+      <ContextMenu.Item onSelect={() => quoteFile(file)} title="把 @路徑 插進對話輸入框">
+        <Paperclip />
+        引用到對話框
+      </ContextMenu.Item>
+      <ContextMenu.Separator />
+      <ContextMenu.Item onSelect={() => void revealFile(file)}>
+        <FolderOpen />
+        {revealLabel}
+      </ContextMenu.Item>
+      <ContextMenu.Item onSelect={() => void openWithDefaultApp(file)}>
+        <ExternalLink />
+        用預設應用程式開啟
+      </ContextMenu.Item>
+      <ContextMenu.Separator />
+      <ContextMenu.Item onSelect={() => void copyFilePath(file, "relative")}>
+        <Clipboard />
+        複製相對路徑
+      </ContextMenu.Item>
+      <ContextMenu.Item onSelect={() => void copyFilePath(file, "absolute")}>
+        <Clipboard />
+        複製完整路徑
+      </ContextMenu.Item>
+    </ContextMenu.Content>
+  </ContextMenu.Root>
 {/snippet}
 
 <div class="absolute inset-0 flex min-h-0 min-w-0">
@@ -268,13 +430,20 @@
             {current.category === "doc" ? "文檔" : "程式碼"}
           </span>
           <span
-            class="shrink-0 rounded-sm px-1 py-px text-[9px] leading-none font-medium {current.status ===
-            'added'
-              ? 'bg-emerald-500/15 text-emerald-500'
-              : 'bg-amber-500/15 text-amber-500'}"
+            class="shrink-0 rounded-sm px-1 py-px text-[9px] leading-none font-medium {STATUS_BADGE[
+              current.status
+            ].tone}"
+            title={STATUS_BADGE[current.status].title}
           >
-            {current.status === "added" ? "A" : "M"}
+            {STATUS_BADGE[current.status].label}
           </span>
+          <!-- 工具列的異動行數：清單收合起來的時候還看得到 -->
+          {#if current.added > 0}
+            <span class="shrink-0 font-mono text-[11px] tabular-nums text-diff-add">+{current.added}</span>
+          {/if}
+          {#if current.removed > 0}
+            <span class="shrink-0 font-mono text-[11px] tabular-nums text-diff-del">−{current.removed}</span>
+          {/if}
         {/if}
         <div class="ml-auto flex shrink-0 items-center gap-0.5">
           <div class="flex items-center rounded-md border border-border p-px">
@@ -320,7 +489,7 @@
         {:else if payload?.loading}
           <div class="p-3 text-[11px] text-muted-foreground">載入中…</div>
         {:else if changes.mode === "diff"}
-          {#if rows}
+          {#if rows && rows.length > 0}
             <div class="absolute inset-0 flex min-h-0 min-w-0 flex-col">
               {#if payload?.diffNote}
                 <div
@@ -342,6 +511,11 @@
               {payload?.diffNote ?? "這個檔案沒有可顯示的差異，切到「內容」看完整檔案。"}
             </div>
           {/if}
+        {:else if current.status === "deleted" && !payload?.text}
+          <!-- 被這一輪刪掉的檔：磁碟上已經沒有內容，要看去「差異」那邊看全紅的刪除內容 -->
+          <div class="p-3 text-[11px] leading-relaxed text-muted-foreground">
+            這個檔在這一輪被刪掉了，磁碟上已經沒有內容。切到「差異」看得到刪除前的整份內容（全紅）。
+          </div>
         {:else if payload?.error && payload.text === null}
           <div class="p-3 text-[11px] leading-relaxed text-destructive">{payload.error}</div>
         {:else if current.category === "doc"}
@@ -350,6 +524,21 @@
               <!-- eslint-disable-next-line svelte/no-at-html-tags -- DOMPurify 已經洗過 -->
               {@html renderMarkdown(payload?.text ?? "")}
             </div>
+          </div>
+        {:else if viewerFailed}
+          <!-- 語言包掛掉也不能空白：直接給原文 -->
+          {#if viewerError}
+            <div class="shrink-0 border-b border-border px-2 py-1 text-[10px] text-destructive">
+              {viewerError}
+            </div>
+          {/if}
+          <pre
+            class="absolute inset-0 overflow-auto p-3 font-mono text-[11px] whitespace-pre-wrap">{payload?.text ??
+              ""}</pre>
+        {:else if !payload || (!payload.loaded && payload.text === null)}
+          <!-- 保險：內容還沒到就不掛編輯器，也不要留一片空白 -->
+          <div class="p-3 text-[11px] leading-relaxed text-muted-foreground">
+            還沒讀到這個檔的內容，點一下清單裡的檔名再試一次。
           </div>
         {:else}
           <div class="absolute inset-0" bind:this={host}></div>
