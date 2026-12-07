@@ -52,6 +52,18 @@
     untrack(() => void rightPane.fillMissing());
   });
 
+  /**
+   * `Shift` ＋右鍵不攔，交回 WebView 預設選單（要看原始選單／除錯時用）。
+   * 在 window 的 capture 階段就 stopPropagation，bits-ui 的 trigger 收不到就自己不出手。
+   * 放全域而不在各清單裡，是因為檔案列表現在到處都有右鍵選單（檔案總管／變更／Git／啟動頁）。
+   */
+  $effect(() => {
+    const onCapture = (event: MouseEvent) => {
+      if (event.shiftKey) event.stopPropagation();
+    };
+    window.addEventListener("contextmenu", onCapture, { capture: true });
+    return () => window.removeEventListener("contextmenu", onCapture, { capture: true });
+  });
 </script>
 
 <div class="flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground">

@@ -4,8 +4,8 @@
   import GitBranch from "@lucide/svelte/icons/git-branch";
   import Globe from "@lucide/svelte/icons/globe";
   import Layers from "@lucide/svelte/icons/layers";
-  import Pencil from "@lucide/svelte/icons/pencil";
   import { operations, OP_TONE } from "$lib/operations.svelte.js";
+  import FileContextMenu from "$lib/components/app/FileContextMenu.svelte";
   import { rightPane } from "$lib/rightPane.svelte.js";
 
   /**
@@ -22,16 +22,10 @@
 
   const launchers: Launcher[] = [
     {
-      label: "文件",
-      desc: "開一個檔案來看（唯讀）",
+      label: "檔案",
+      desc: "工作區檔案總管：目錄樹＋唯讀預覽",
       icon: FileText,
       action: () => rightPane.openTab("file"),
-    },
-    {
-      label: "Diff",
-      desc: "看目前工作區改了什麼",
-      icon: Pencil,
-      action: () => rightPane.openTab("diff"),
     },
     {
       label: "瀏覽器",
@@ -118,16 +112,18 @@
         <div class="mt-1.5 space-y-0.5">
           {#each recent as entry (entry.path)}
             {@const tone = OP_TONE[entry.kind]}
-            <button
-              type="button"
-              class="flex w-full items-center gap-2 rounded px-1.5 py-1 text-left text-[11px] transition-colors hover:bg-muted"
-              title={entry.path}
-              onclick={() => openRecent(entry)}
-            >
-              <span class="size-1.5 shrink-0 rounded-full {tone.dot}"></span>
-              <span class="truncate font-mono">{entry.path}</span>
-              <span class="ml-auto shrink-0 text-[10px] {tone.text}">{tone.label}</span>
-            </button>
+            <FileContextMenu path={entry.path}>
+              <button
+                type="button"
+                class="flex w-full items-center gap-2 rounded px-1.5 py-1 text-left text-[11px] transition-colors hover:bg-muted"
+                title="{entry.path}（右鍵更多動作）"
+                onclick={() => openRecent(entry)}
+              >
+                <span class="size-1.5 shrink-0 rounded-full {tone.dot}"></span>
+                <span class="truncate font-mono">{entry.path}</span>
+                <span class="ml-auto shrink-0 text-[10px] {tone.text}">{tone.label}</span>
+              </button>
+            </FileContextMenu>
           {/each}
         </div>
       {/if}

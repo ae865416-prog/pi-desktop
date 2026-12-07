@@ -124,6 +124,138 @@ pub fn workspace_paths_exist(workspace: String, paths: Vec<String>) -> Result<Ve
         .collect())
 }
 
+/// 目錄樹最多回這麼多筆（超過就標 `truncated`，前端只顯示前 N 筆）
+const TREE_MAX_ENTRIES: usize = 4000;
+/// 最多往下幾層（忽略清單已經擋掉大坑，這只是保險）
+const TREE_MAX_DEPTH: usize = 16;
+/// 這些資料夾不進樹（看了也沒用，爬進去只會慢到爆）
+const IGNORED_DIRS: [&str; 14] = [
+    ".git",
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    ".svelte-kit",
+    ".vite",
+    ".tauri",
+    ".next",
+    ".nuxt",
+    "__pycache__",
+    ".venv",
+    "venv",
+    ".turbo",
+];
+
+/// 目錄樹的一筆（資料夾與檔案共用同一個形狀，前端看 `isDir`）
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TreeEntry {
+    /// 相對工作區、`/` 分隔（可以直接拿去 `read_workspace_file`）
+    pub path: String,
+    pub name: String,
+    pub is_dir: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceTree {
+    pub workspace: String,
+    /// 深度優先：資料夾在前、同層不分大小寫照名字排
+    pub entries: Vec<TreeEntry>,
+    /// 有沒有因為筆數上限被切掉
+    pub truncated: bool,
+}
+
+/// 工作區的目錄樹（唯讀檔案總管用）。
+///
+/// 一次回整棵過濾過的樹 —— 前端要在本地端即時過濾檔名，分次懒載就搜不到還沒展開的目錄。
+/// 快取在元件自己的 state 裡，開一個新的檔案分頁才會重新掃一次。
+#[tauri::command]
+pub fn list_workspace_tree(workspace: String) -> Result<WorkspaceTree, String> {
+    let root = fs::canonicalize(&workspace).map_err(|e| format!("工作區打不開：{e}"))?;
+    let mut entries = Vec::new();
+    let truncated = walk_tree(&root, &root, &mut entries, 0);
+    Ok(WorkspaceTree {
+        workspace: root.to_string_lossy().into_owned(),
+        entries,
+        truncated,
+    })
+}
+
+/// 遞迴走一層：回傳「有沒有被上限切掉」
+fn walk_tree(root: &Path, dir: &Path, out: &mut Vec<TreeEntry>, depth: usize) -> bool {
+    if depth > TREE_MAX_DEPTH {
+        return false;
+    }
+    let Ok(read) = fs::read_dir(dir) else {
+        // 沒權限的資料夾直接跳過，不要讓整棵樹失敗
+        return false;
+    };
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let mut files: Vec<PathBuf> = Vec::new();
+    for entry in read.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        // symlink 不看：繞圈、指向工作區外都是麻煩
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            if IGNORED_DIRS
+                .iter()
+                .any(|ignored| name.eq_ignore_ascii_case(ignored))
+            {
+                continue;
+            }
+            dirs.push(path);
+        } else if meta.is_file() {
+            files.push(path);
+        }
+    }
+    let by_name = |a: &PathBuf, b: &PathBuf| {
+        let left = a.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+        let right = b.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+        left.cmp(&right)
+    };
+    dirs.sort_by(by_name);
+    files.sort_by(by_name);
+
+    let mut truncated = false;
+    for path in dirs {
+        if out.len() >= TREE_MAX_ENTRIES {
+            return true;
+        }
+        out.push(TreeEntry {
+            path: relative_display(root, &path),
+            name: path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            is_dir: true,
+        });
+        truncated |= walk_tree(root, &path, out, depth + 1);
+    }
+    for path in files {
+        if out.len() >= TREE_MAX_ENTRIES {
+            return true;
+        }
+        out.push(TreeEntry {
+            path: relative_display(root, &path),
+            name: path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            is_dir: false,
+        });
+    }
+    truncated
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,6 +297,23 @@ mod tests {
         assert_eq!(slice.text, "export const a = 1;\n");
         assert_eq!(slice.lines, 1);
         assert!(!slice.truncated);
+    }
+
+    #[test]
+    fn tree_skips_ignored_dirs_and_sorts_folders_first() {
+        let temp = TempWorkspace::new("tree");
+        fs::create_dir_all(temp.path().join("node_modules/pkg")).expect("建 node_modules");
+        fs::write(temp.path().join("node_modules/pkg/index.js"), "x").expect("寫 node_modules");
+        fs::create_dir_all(temp.path().join(".git")).expect("建 .git");
+        fs::write(temp.path().join("README.md"), "hi").expect("寫 README");
+
+        let tree = list_workspace_tree(temp.path().to_string_lossy().into_owned())
+            .expect("應該掃得到");
+        let paths: Vec<&str> = tree.entries.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, vec!["src", "src/main.ts", "README.md"], "{paths:?}");
+        assert!(tree.entries[0].is_dir);
+        assert_eq!(tree.entries[0].name, "src");
+        assert!(!tree.truncated);
     }
 
     #[test]

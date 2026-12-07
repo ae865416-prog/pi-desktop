@@ -105,7 +105,7 @@ export function tabTitle(tab: PaneTab): string {
     case "diff":
       return tab.path ? basename(tab.path) : "Diff";
     default:
-      return tab.path ? basename(tab.path) : "文件";
+      return tab.path ? basename(tab.path) : "檔案";
   }
 }
 
@@ -315,6 +315,31 @@ class RightPaneStore {
     const tab = this.openTab("file", path);
     tab.kind = "file";
     tab.path = path;
+    await this.#loadFile(tab, path);
+  }
+
+  /**
+   * 在**指定的既存分頁**換檔案（檔案總管點檔用）。
+   *
+   * `openFile()` 每點一個檔就可能多一個分頁（上限 8 頁），目錄樹點兩三下就滿了；
+   * 這裡只把目前這個分頁的內容槽換掉，分頁本身不動。
+   */
+  async openFileInTab(id: string, path: string): Promise<void> {
+    revealRightPane();
+    const tab = this.tabs.find((candidate) => candidate.id === id);
+    if (!tab) {
+      await this.openFile(path);
+      return;
+    }
+    if (tab.path === path && tab.kind === "file" && tab.file) {
+      this.activeId = tab.id;
+      return;
+    }
+    tab.kind = "file";
+    tab.path = path;
+    tab.diff = null;
+    this.activeId = tab.id;
+    this.#persist();
     await this.#loadFile(tab, path);
   }
 

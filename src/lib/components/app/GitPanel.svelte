@@ -1,6 +1,7 @@
 <script lang="ts">
   import GitBranch from "@lucide/svelte/icons/git-branch";
   import RefreshCw from "@lucide/svelte/icons/refresh-cw";
+  import FileContextMenu from "$lib/components/app/FileContextMenu.svelte";
   import { gitGraph, LANE_COLORS, statusTone, type CommitRow } from "$lib/gitGraph.svelte.js";
   import { formatRelative, formatStamp } from "$lib/utils.js";
 
@@ -204,17 +205,19 @@
           <div class="px-1 py-1 text-[10px] text-muted-foreground">這筆提交沒有檔案變更</div>
         {:else}
           {#each gitGraph.files as file (file.path)}
-            <button
-              type="button"
-              class="flex w-full items-center gap-1.5 rounded px-1 py-0.5 text-left text-[11px] transition-colors hover:bg-muted"
-              title="在右欄 diff 分頁看這筆提交的變更"
-              onclick={() => void gitGraph.openFile(commit.hash, file.path)}
-            >
-              <span class="w-3 shrink-0 font-mono text-[10px] {statusTone(file.status)}">
-                {file.status}
-              </span>
-              <span class="truncate font-mono">{file.path}</span>
-            </button>
+            <FileContextMenu path={file.path}>
+              <button
+                type="button"
+                class="flex w-full items-center gap-1.5 rounded px-1 py-0.5 text-left text-[11px] transition-colors hover:bg-muted"
+                title="左鍵：在右欄 diff 分頁看這筆提交的變更｜右鍵：更多動作"
+                onclick={() => void gitGraph.openFile(commit.hash, file.path)}
+              >
+                <span class="w-3 shrink-0 font-mono text-[10px] {statusTone(file.status)}">
+                  {file.status}
+                </span>
+                <span class="truncate font-mono">{file.path}</span>
+              </button>
+            </FileContextMenu>
           {/each}
         {/if}
       </div>

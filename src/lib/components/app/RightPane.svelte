@@ -16,6 +16,7 @@
   import { mountMerge, mountViewer, type MountedViewer } from "$lib/codemirror.js";
   import GitPanel from "$lib/components/app/GitPanel.svelte";
   import ChangesPane from "$lib/components/app/ChangesPane.svelte";
+  import FileExplorer from "$lib/components/app/FileExplorer.svelte";
   import PaneLauncher from "$lib/components/app/PaneLauncher.svelte";
   import UnifiedDiff from "$lib/components/app/UnifiedDiff.svelte";
   import {
@@ -51,8 +52,6 @@
   /** 內容區實測寬度（ResizeObserver）：右欄拖寬拖窄時決定 diff 用單欄或並排 */
   let contentWidth = $state(0);
   let contentBox = $state<HTMLElement | null>(null);
-  /** 空白「文件」分頁裡手動打路徑用 */
-  let pathInput = $state("");
   /** 分頁列容器：切分頁時把選中那個捲進視野（分頁一多會超出可視寬） */
   let tabStrip = $state<HTMLElement | null>(null);
   $effect(() => {
@@ -220,14 +219,13 @@
     void rightPane.openAddress();
   }
 
-  /** 空白文件分頁手動打路徑 */
-  function submitPath(event: SubmitEvent): void {
-    event.preventDefault();
-    const path = pathInput.trim();
-    if (!path) return;
-    pathInput = "";
-    void rightPane.openFile(path);
+  /** 檔案總管點一列：換掉這個分頁的內容（不多開分頁） */
+  function openInThisTab(path: string): void {
+    void rightPane.openFileInTab(rightPane.active?.id ?? "", path);
   }
+
+  /** `file` 分頁右邊有東西可看（沒有就是純清單：目錄樹佔滿整個寬度） */
+  const fileOpen = $derived(kind === "file" && !!rightPane.file);
 
   function closeTab(event: MouseEvent, tab: PaneTab): void {
     event.stopPropagation();
@@ -512,7 +510,13 @@
     </div>
   {/if}
 
-  <div bind:this={contentBox} class="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
+  <div class="flex min-h-0 min-w-0 flex-1">
+    {#if kind === "file"}
+      <!-- 工作區檔案總管：左邊目錄樹（沒在預覽時佔滿）、右邊唯讀檢視器 -->
+      <FileExplorer path={rightPane.active?.path ?? ""} compact={fileOpen} onopen={openInThisTab} />
+    {/if}
+    {#if kind !== "file" || fileOpen}
+      <div bind:this={contentBox} class="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
     {#if kind === "home"}
       <PaneLauncher />
     {:else if kind === "ops"}
@@ -549,28 +553,6 @@
           或從左邊工具卡點 agent 產出的 .html 直接看。
         </div>
       {/if}
-    {:else if kind === "file" && !rightPane.file && !rightPane.loading}
-      <!-- 空白文件分頁：手動打路徑（從工具卡開的檔案會直接有內容，不會看到這個） -->
-      <form class="w-full space-y-2 p-3" onsubmit={submitPath}>
-        <p class="text-xs text-muted-foreground">
-          輸入工作區內的檔案路徑（相對路徑或絕對路徑都可以）。
-        </p>
-        <div class="flex items-center gap-1">
-          <input
-            bind:value={pathInput}
-            class="min-w-0 flex-1 rounded-md border border-input bg-background px-2 py-1 font-mono text-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring"
-            placeholder="src/lib/rpc.svelte.ts"
-            spellcheck="false"
-            autocomplete="off"
-          />
-          <button
-            type="submit"
-            class="shrink-0 rounded-md border border-border px-2 py-1 text-xs transition-colors hover:bg-muted"
-          >
-            開啟
-          </button>
-        </div>
-      </form>
     {:else if kind === "diff" && !rightPane.diff}
       <div class="p-3 text-xs leading-relaxed text-muted-foreground">
         這是空的 diff 分頁。從左邊訊息裡的工具卡按 diff、或「變更」「Git」分頁點一筆檔案，
@@ -604,6 +586,8 @@
       {/if}
     {:else}
       <div class="p-3 text-xs text-muted-foreground">沒有內容</div>
+    {/if}
+      </div>
     {/if}
   </div>
 </aside>

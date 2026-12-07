@@ -97,6 +97,7 @@ pub fn run() {
             rpc::rpc_set_tier,
             files::read_workspace_file,
             files::workspace_paths_exist,
+            files::list_workspace_tree,
             git::git_changes,
             git::git_diff,
             git::git_log,
