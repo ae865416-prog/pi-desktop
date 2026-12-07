@@ -16,6 +16,7 @@
 - **tok/s 飆到好幾萬＝這一輪的 token 基準抓錯**：`send()` 會先把 `runStartedAt` 佔走（樂觀 UI），`agent_start` 就別再拿「`runStartedAt` 還是 null」當抓基準的條件 —— 基準永遠停在 0，`runDelta` 變成整場累計（實測 241,868 tok 除以 8.5 秒 ＝ 27,420 tok/s）。基準要在 `send()` 與 `agent_start` **無條件**重抓；`agent_settled` 的結算也要做成幂等（只認第一次）。
 - **`get_messages` 裡的 system 訊息 `content` 是空字串**：正文在 `sections`（`preamble`／`tools`／`rules`／`docs`／`project_context`／`skills`／`cwd`，實測 11,655 字），工具 schema 在 `toolsAdded`（陣列，35 支含 `parameters`，實測 36,207 字的 JSON）。想估系統提示詞／工具定義的 token 就是拿這兩塊算，別去唸 `content`。
 - **新會話開場時 `get_messages` 是空陣列、`contextUsage.tokens` 也是 0**：pi 要跑過一輪才會把 system 訊息寫進 session，所以系統提示詞那格在第一次 `agent_settled` 之前只能是「—」。
+- **`externals.sync()` 把錯誤吃掉**：`src/lib/externals.svelte.ts` 的 `sync()` 是空的 `catch`，後端沒有 `register_external_paths`／`read_external_file` 時它靜默失敗，右鍵就變成「這個檔不在工作區裡、也不是本輪看過的外部檔」—— 完全指錯方向。看到那句話先確認 exe 比 `src-tauri/src/files.rs` 新。另外 `PaneLauncher.svelte:74` 登記是 `void externals.sync(...)` 不等待，手快就會搶在回包前，所以右鍵那邊落空時要自己補登記一次再問。
 
 ## 前端／dev
 

@@ -11,6 +11,7 @@
   import { toasts } from "$lib/toast.svelte.js";
   import {
     absoluteInWorkspace,
+    externalAbsolute,
     isMac,
     nativePath,
     relativeInWorkspace,
@@ -54,6 +55,25 @@
     return absoluteInWorkspace(path) ?? externals.resolve(path);
   }
 
+  /**
+   * 外部檔案的實際絕對路徑。
+   *
+   * 登記是 async 的（`PaneLauncher` 掛載時整批 `void externals.sync(...)`，不等待），
+   * 右鍵可能搶在回包之前 → `resolve()` 落空就自己補登記一次；補完還是沒有才回 null。
+   */
+  async function resolveExternal(): Promise<string | null> {
+    const hit = externals.resolve(path);
+    if (hit) return hit;
+    if (!externalAbsolute(path)) return null;
+    await externals.sync([path]);
+    return externals.resolve(path);
+  }
+
+  /** 工作區內驗前綴，工作區外補登記完再問一次 */
+  async function absoluteTarget(): Promise<string | null> {
+    return absoluteInWorkspace(path) ?? (await resolveExternal());
+  }
+
   /** ① 引用到對話框（直接走「📎 附加」那條 `composer.attach`，格式完全一致） */
   function quoteFile(): void {
     composer.attach([nativePath(targetPath() ?? path)]);
@@ -61,7 +81,7 @@
 
   /** ② 在檔案總管／Finder 顯示（工作區前綴先驗一次才叫系統開） */
   async function revealFile(): Promise<void> {
-    const absolute = targetPath();
+    const absolute = await absoluteTarget();
     if (!absolute) {
       toasts.show(`這個檔不在工作區裡、也不是本輪看過的外部檔：${path}`, "error");
       return;
@@ -75,7 +95,7 @@
 
   /** ③ 用預設應用程式開啟（外部檔一樣只認登記過的路徑） */
   async function openWithDefaultApp(): Promise<void> {
-    const absolute = targetPath();
+    const absolute = await absoluteTarget();
     if (!absolute) {
       toasts.show(`這個檔不在工作區裡、也不是本輪看過的外部檔：${path}`, "error");
       return;
