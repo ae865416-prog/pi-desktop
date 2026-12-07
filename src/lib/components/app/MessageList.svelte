@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ArrowDown from "@lucide/svelte/icons/arrow-down";
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
   import FileDiff from "@lucide/svelte/icons/file-diff";
   import Globe from "@lucide/svelte/icons/globe";
@@ -73,29 +74,70 @@
     { icon: Sparkles, title: "建立新模組", text: "協助建立新功能模組" },
   ];
 
-  /** 訊息區的捲動容器：新內容進來要自動跟到最新 */
+  /**
+   * 訊息區的捲動容器。智慧貼底：
+   * - 貼在底部（距離 <= 48px）才跟、往上翻閱就完全不搶畫面，就是 `isAtBottom`
+   * - 流式輸出時「訊息數量不變、高度一直長」，光盯 `items` 會漏，改用 `ResizeObserver` 盯內層高度
+   * - 自己拉的捲動（貼底、回到底部）不能被當成「使用者往上捲」，用 `autoScrolling` 擋掉那幾顆 scroll 事件
+   */
+  const BOTTOM_TOLERANCE = 48;
+
   let scroller = $state<HTMLDivElement | null>(null);
-  /** 使用者往上捲就先不要搶他的畫面，回到接近底部才恢復跟隨 */
-  let follow = $state(true);
+  /** 捲動容器的內層內容（會一直長高的那個），ResizeObserver 的觀察目標 */
+  let content = $state<HTMLDivElement | null>(null);
+  let isAtBottom = $state(true);
+  let autoScrolling = false;
 
   function onScroll(): void {
     const el = scroller;
     if (!el) return;
-    follow = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+    if (autoScrolling) return;
+    isAtBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_TOLERANCE;
   }
 
-  // 串流時 text／thinking 會一直長，這裡把「最後一則的長度」也當成依賴，
-  // 長度變了就再貼回底部；使用者自己往上捲（follow = false）就不動。
-  $effect(() => {
-    const tail = rpc.items[rpc.items.length - 1];
-    const tailLength = (tail?.text?.length ?? 0) + (tail?.thinking?.length ?? 0);
-    void rpc.items.length;
-    void tailLength;
-    if (!follow) return;
-    void tick().then(() => {
-      const el = scroller;
-      if (follow && el) el.scrollTop = el.scrollHeight;
+  /** 貼到底：串流時幾十毫秒就叫一次，直接賦值不用 smooth，不然動畫會一直被重新啟動 */
+  function pinToBottom(): void {
+    const el = scroller;
+    if (!el) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight <= 1) return;
+    autoScrolling = true;
+    el.scrollTop = el.scrollHeight;
+    requestAnimationFrame(() => {
+      autoScrolling = false;
     });
+  }
+
+  /** 悬浮鈕：平滑滾回最底，滾完恢復跟隨 */
+  function scrollToBottom(): void {
+    const el = scroller;
+    isAtBottom = true;
+    if (!el) return;
+    autoScrolling = true;
+    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    // 平滑捲動會連發 scroll 事件，這段期間不要判成「使用者往上捲」
+    window.setTimeout(() => {
+      autoScrolling = false;
+    }, 400);
+  }
+
+  // 內層高度一變就補到底（只有貼底狀態下才動手）
+  $effect(() => {
+    const el = content;
+    if (!el) return;
+    const observer = new ResizeObserver(() => {
+      if (isAtBottom) pinToBottom();
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  });
+
+  // 使用者自己送出訊息：無條件貼底，不管他剛剛翻到哪裡
+  $effect(() => {
+    const items = rpc.items;
+    const last = items[items.length - 1];
+    if (last?.role !== "user") return;
+    isAtBottom = true;
+    void tick().then(pinToBottom);
   });
 
   /** 工具卡上顯示的路徑：優先取 args.path，沒有就不顯示 */
@@ -121,11 +163,12 @@
   }
 </script>
 
-<div
-  bind:this={scroller}
-  onscroll={onScroll}
-  class="flex min-h-0 flex-1 flex-col overflow-y-auto selectable py-3 text-sm"
->
+<div class="relative flex min-h-0 flex-1 flex-col">
+  <div
+    bind:this={scroller}
+    onscroll={onScroll}
+    class="flex min-h-0 flex-1 flex-col overflow-y-auto selectable py-3 text-sm"
+  >
   {#if !rpc.items.length && !rpc.error}
     <!-- 空白會話：水平＋垂直都穩穩置中（取代原本貼在頂端又偏左的那行小字） -->
     <div class="flex flex-1 flex-col items-center justify-center px-3 py-8">
@@ -156,7 +199,10 @@
     </div>
   {:else}
   <!-- 內層鎖閱讀行寬：4K 150%（2560px）時停在 900px 置中，1080p 開雙側欄縮到 680–780px -->
-  <div class="mx-auto w-full max-w-[clamp(680px,65vw,900px)] {viewport.narrow ? 'px-3' : 'px-6'}">
+  <div
+    bind:this={content}
+    class="mx-auto w-full max-w-[clamp(680px,65vw,900px)] {viewport.narrow ? 'px-3' : 'px-6'}"
+  >
     {#if rpc.error}
       <div class="mb-3 rounded-lg border border-destructive/40 px-3 py-2 text-xs text-destructive">
         {rpc.error}
@@ -280,6 +326,20 @@
       {/each}
     </div>
   </div>
+  {/if}
+  </div>
+
+  <!-- 往上翻閱時才冒出來的「回到底部」，點一下平滑貼回最新 -->
+  {#if !isAtBottom}
+    <button
+      type="button"
+      class="absolute bottom-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-full border border-border/70 bg-card/95 px-2.5 py-1 text-[11px] text-muted-foreground shadow-md backdrop-blur transition-colors hover:bg-muted hover:text-foreground"
+      onclick={scrollToBottom}
+      title="回到底部"
+    >
+      <ArrowDown class="size-3.5" />
+      回到底部
+    </button>
   {/if}
 </div>
 
