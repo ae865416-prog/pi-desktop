@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { settings, type ModelRef } from "$lib/settings.svelte.js";
+import { cleanWorkspacePath } from "$lib/utils.js";
 
 /** pi 的 RPC 記錄（docs/rpc.md）：response / session 事件 / extension_ui_request */
 type RpcRecord = Record<string, unknown>;
@@ -250,6 +251,8 @@ class RpcStore {
   sessions = $state<PiSession[]>([]);
   sessionsLoading = $state(false);
   sessionsError = $state<string | null>(null);
+  /** pi 還沒綁 cwd（還沒起來／起來失敗）→ 清單根本沒去問，別說「這個路徑沒有會話」 */
+  sessionsPending = $state(false);
   /** 現在接續的是哪一個會話檔（`pi --session`） */
   sessionPath = $state<string | null>(null);
   /** 這個工作區的專案信任（ADR-0009：null = 還沒問過） */
@@ -419,20 +422,25 @@ class RpcStore {
 
   /** 綁定工作區並開一個新的 pi 會話（會先收掉舊的）。`session` 給路徑就是接續舊會話。 */
   async start(cwd: string, tier: Tier = this.tier, session?: string): Promise<void> {
+    // 進來先收乾淨：pi 自己建的 session 資料夾用的是 `D:\\a\\b` 這種單分隔符寫法，
+    // 帶 `D:\\\\a\\\\b` 去問清單就永遠是空的（症狀：畫面說「這個路徑還沒有 pi 會話」）。
+    const workspace = cleanWorkspacePath(cwd) || cwd;
     await this.stop();
     this.#reset();
     // 先掛 listener 再啟動，否則會漏掉開頭的事件
     await this.#listen();
     try {
       const info = await invoke<RpcStartInfo>("rpc_start", {
-        cwd,
+        cwd: workspace,
         tier,
         session: session ?? null,
       });
       this.running = true;
       this.pid = info.pid;
       this.bin = info.bin;
-      this.cwd = info.cwd;
+      // Rust 只是把給它的字串原樣回傳，這裡再收一次：
+      // `this.cwd` 後面所有 `list_sessions`／`delete_session` 都拿它當 key
+      this.cwd = cleanWorkspacePath(info.cwd) || info.cwd;
       this.tier = info.tier;
       this.sessionPath = session ?? null;
       await this.request("get_state");
@@ -453,11 +461,16 @@ class RpcStore {
 
   /** 讀這個工作區的 pi 會話清單（Rust 直接掃 `~/.pi/agent/sessions/--<路徑>--`） */
   async loadSessions(): Promise<void> {
-    const cwd = this.cwd ?? settings.workspace;
+    const cwd = cleanWorkspacePath(this.cwd ?? settings.workspace ?? "");
     if (!cwd) {
-      this.sessions = [];
+      // 沒工作區是真的沒得問；有工作區但 cwd 是 null = pi 還沒起來，不能把清單清空，
+      // 不然畫面會跳出「這個路徑還沒有 pi 會話」這種誤導人的結論（按重新整理也一樣）。
+      this.sessionsPending = true;
+      this.sessionsError = null;
+      this.sessionsLoading = false;
       return;
     }
+    this.sessionsPending = false;
     this.sessionsLoading = true;
     try {
       this.sessions = await invoke<PiSession[]>("list_sessions", { workspace: cwd, limit: 200 });
@@ -467,6 +480,21 @@ class RpcStore {
     } finally {
       this.sessionsLoading = false;
     }
+  }
+
+  /** 重新整理：pi 還沒綁工作區就先把 pi 叫起來，再問清單 */
+  async refreshSessions(): Promise<void> {
+    if (!this.cwd) {
+      const cwd = settings.workspace;
+      if (!cwd) {
+        await this.loadSessions();
+        return;
+      }
+      await this.start(cwd).catch(() => {});
+      await this.loadSessions();
+      return;
+    }
+    await this.loadSessions();
   }
 
   /**

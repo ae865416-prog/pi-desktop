@@ -58,7 +58,24 @@ fn sessions_root() -> Option<PathBuf> {
 
 /// 工作區路徑 → 會話資料夾名稱（`--D--Deepseek Projects-pi desktop--`）
 pub fn workspace_key(workspace: &str) -> String {
-    let trimmed = workspace.trim().trim_end_matches(['\\', '/']);
+    // 連續分隔符要先收斂：Windows 吃 `D:\\a\\b`，但 pi 建 session 資料夾時用的是行程 cwd 的
+    // `D:\a\b`。不收斂就會算出一個永遠不存在的資料夾 —— 症狀是明明有會話，畫面卻一直
+    // 顯示「這個路徑還沒有 pi 會話」，按重新整理也一樣（它不是在讀取失敗，是根本看錯目錄）。
+    let mut cleaned = String::with_capacity(workspace.len());
+    let mut previous_was_sep = false;
+    for ch in workspace.trim().chars() {
+        let separator = ch == '\\' || ch == '/';
+        if separator {
+            if previous_was_sep {
+                continue;
+            }
+            cleaned.push('\\');
+        } else {
+            cleaned.push(ch);
+        }
+        previous_was_sep = separator;
+    }
+    let trimmed = cleaned.trim_end_matches(['\\', '/']);
     let stripped = trimmed.trim_start_matches(['\\', '/']);
     let slug: String = stripped
         .chars()
@@ -306,10 +323,34 @@ fn scoped_session_file(dir: &Path, path: &str) -> Result<PathBuf, String> {
     Ok(file)
 }
 
+/// 工作區在 sessions 根目錄下真正的資料夾。
+///
+/// 先用算出來的 key 直接拼；**不存在**就退一步做大小寫不敏感比對
+/// —— Windows 路徑本身不分大小寫，但資料夾名分。設定檔裡如果存成小寫磁碟機代號
+/// （`d:\\…`），key 就變成 `--d--…`，對不上 pi 建的 `--D--…`，
+/// 症狀就是「明明有會話，清單卻說是空的」——按重新整理也一直是空的。
+fn workspace_dir(root: &Path, workspace: &str) -> PathBuf {
+    let exact = root.join(workspace_key(workspace));
+    if exact.is_dir() {
+        return exact;
+    }
+    let wanted = workspace_key(workspace).to_lowercase();
+    let Ok(entries) = fs::read_dir(root) else {
+        return exact;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name.to_string_lossy().to_lowercase() == wanted {
+            return entry.path();
+        }
+    }
+    exact
+}
+
 /// 把路徑換成 scoped 檢查過的檔案（`list_sessions` 掃出來的才走得進來）
 fn session_file_for(workspace: &str, path: &str) -> Result<PathBuf, String> {
     let root = sessions_root().ok_or_else(|| "找不到使用者家目錄，無法讀取 pi 會話".to_string())?;
-    let dir = root.join(workspace_key(workspace));
+    let dir = workspace_dir(&root, workspace);
     scoped_session_file(&dir, path)
 }
 
@@ -416,7 +457,7 @@ pub fn list_sessions(workspace: String, limit: Option<usize>) -> Result<Vec<Sess
     let Some(root) = sessions_root() else {
         return Err("找不到使用者家目錄，無法讀取 pi 會話".to_string());
     };
-    let dir = root.join(workspace_key(&workspace));
+    let dir = workspace_dir(&root, &workspace);
     if !dir.is_dir() {
         // 這個工作區還沒跑過 pi：不是錯誤
         return Ok(Vec::new());
@@ -470,6 +511,15 @@ mod tests {
             workspace_key("D:\\Deepseek Projects\\pi desktop\\"),
             "--D--Deepseek Projects-pi desktop--"
         );
+        // 連續分隔符（agent 拼出來、或舊設定檔留下的）也要對上同一個資料夾
+        assert_eq!(
+            workspace_key("D:\\\\Deepseek Projects\\\\pi desktop"),
+            "--D--Deepseek Projects-pi desktop--"
+        );
+        assert_eq!(
+            workspace_key("D:\\Deepseek Projects//pi desktop"),
+            "--D--Deepseek Projects-pi desktop--"
+        );
     }
 
     #[test]
@@ -490,6 +540,23 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pi-desktop-test-{name}-{}", short_id()));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn workspace_dir_finds_the_folder_whatever_the_case() {
+        let root = scratch("case-root");
+        let created = root.join(workspace_key("D:\\Deepseek Projects\\pi desktop"));
+        fs::create_dir_all(&created).unwrap();
+        fs::write(created.join("2026-01-01T00-00-00Z_abc.jsonl"), "{}\n").unwrap();
+
+        // 設定檔存小寫磁碟機代號也要找得到（Windows 不分大小寫；fallback 是給大小寫敏感檔案系統用的）
+        let found = workspace_dir(&root, "d:\\deepseek projects\\pi desktop");
+        assert!(found.is_dir(), "應該找得到實際的會話資料夾：{}", found.display());
+        assert!(found.join("2026-01-01T00-00-00Z_abc.jsonl").is_file());
+
+        // 沒跑過 pi 的工作區：回原來的拼法（呼叫端會看到 is_dir() = false）
+        let missing = workspace_dir(&root, "Z:\\nothing\\here");
+        assert!(!missing.is_dir());
     }
 
     #[test]

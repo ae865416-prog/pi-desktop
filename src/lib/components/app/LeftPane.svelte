@@ -433,7 +433,7 @@
             aria-label="重新整理會話清單"
             title="重掃這個路徑下的 pi 會話"
             disabled={rpc.sessionsLoading}
-            onclick={() => void rpc.loadSessions()}
+            onclick={() => void rpc.refreshSessions()}
           >
             {#if rpc.sessions.length}
               <span class="text-[10px]">{rpc.sessions.length}</span>
@@ -446,6 +446,8 @@
         <div class="mt-1 break-words text-destructive">{rpc.sessionsError}</div>
       {:else if !workspace}
         <div class="mt-1 text-muted-foreground">先選一個工作區</div>
+      {:else if rpc.sessionsPending}
+        <div class="mt-1 text-muted-foreground">pi 還沒綁上這個資料夾，重新整理會再叫一次</div>
       {:else if rpc.sessionsLoading && rpc.sessions.length === 0}
         <div class="mt-1 text-muted-foreground">讀取中…</div>
       {:else if rpc.sessions.length === 0}

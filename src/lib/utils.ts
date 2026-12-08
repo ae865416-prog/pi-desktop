@@ -41,6 +41,28 @@ export function formatStamp(iso: string | null | undefined): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
+/** 工作區路徑收乾淨：連續分隔符收成一個、統一成反斜線、去掉結尾分隔符。
+ *
+ * 為什麼要收：Windows 吃 `D:\\a\\b`，但 pi 自己建 session 資料夾（`~/.pi/agent/sessions/<key>`）時
+ * 用的是行程 cwd 那串 `D:\a\b`。同一顆資料夾的兩種寫法算出來的 key 不同，`list_sessions`
+ * 就會找不到資料夾、畫面一直顯示「這個路徑還沒有 pi 會話」——而且按重新整理也救不回來。
+ *
+ * 這裡**不做** canonicalize（webview 拿不到），只做字串層的正規化；UNC（`\\server\share`）的開頭保留。
+ */
+export function cleanWorkspacePath(input: string): string {
+  const trimmed = input.trim().replace(/^["'`]+|["'`]+$/g, "");
+  if (!trimmed) return "";
+  const looksWindows =
+    /^[a-zA-Z]:[\\/]/.test(trimmed) || /^[\\/]{2}/.test(trimmed) || trimmed.includes("\\");
+  const sep = looksWindows ? "\\" : "/";
+  const unc = /^[\\/]{2}/.test(trimmed);
+  const body = (unc ? trimmed.slice(2) : trimmed).replace(/[\\/]+/g, sep);
+  const collapsed = body.replace(/[\\/]+$/, "");
+  const joined = `${unc ? sep + sep : ""}${collapsed}`;
+  // `C:` 這種只有磁碟機的（Windows 會當成「目前目錄」），補回根斜線
+  return looksWindows && /^[a-zA-Z]:$/.test(joined) ? `${joined}\\` : joined;
+}
+
 // shadcn-svelte 元件會用到這幾個型別工具（從 props 裡拆 child / children）
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type WithoutChild<T> = T extends { child?: any } ? Omit<T, "child"> : T;

@@ -9,9 +9,10 @@
  * - 拖過 → 記住實際 px，並夾在各自的可拖範圍內
  */
 
+import { cleanWorkspacePath } from "$lib/utils.js";
+
 /** 模型只存識別碼，名字每次從 pi 的 `get_available_models` 重抓 */
 export type ModelRef = { provider: string; id: string };
-
 export type PaneSide = "left" | "right";
 
 type Stored = {
@@ -92,7 +93,10 @@ function readStored(): Stored {
       ? data.rightPaneTabs.map(toStoredTab).filter((entry): entry is StoredTab => entry !== null)
       : [];
     return {
-      workspace: typeof data.workspace === "string" && data.workspace ? data.workspace : undefined,
+      workspace:
+        typeof data.workspace === "string" && data.workspace
+          ? cleanWorkspacePath(data.workspace)
+          : undefined,
       model:
         model && typeof model.provider === "string" && typeof model.id === "string"
           ? { provider: model.provider, id: model.id }
@@ -191,6 +195,9 @@ class SettingsStore {
         ? fromStored(stored.rightPaneWidth, "right")
         : null;
     this.trustSnoozed = stored.trustSnoozed ?? [];
+    // 舊設定裡的寫法（例如 `D:\\\\a\\\\b`）讀進來收一次就順手寫回去，
+    // 不要讓它下次又被讀回來：同一顆資料夾換一種寫法，pi 的會話清單就對不上。
+    if (stored.workspace && stored.workspace !== this.workspace) this.#persist();
   }
 
   /** 左欄實際吃的寬度：拖過就 px，沒拖過交給 clamp 流體縮放 */
@@ -205,8 +212,11 @@ class SettingsStore {
 
   /** 記住工作區（下次開程式直接接續，不用再選一次） */
   setWorkspace(path: string | null): void {
-    if (this.workspace === path) return;
-    this.workspace = path;
+    // 不管是資料夾選擇器回來的、還是 agent／舊設定給的，一律先收乾淨：
+    // 同一顆資料夾用 `D:\\a\\b` 跟 `D:\a\b` 去問 `list_sessions`，pi 只認得後面那種寫法。
+    const next = path === null ? null : cleanWorkspacePath(path) || null;
+    if (this.workspace === next) return;
+    this.workspace = next;
     this.#persist();
   }
 
