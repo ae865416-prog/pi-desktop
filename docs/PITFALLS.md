@@ -18,6 +18,9 @@
 - **新會話開場時 `get_messages` 是空陣列、`contextUsage.tokens` 也是 0**：pi 要跑過一輪才會把 system 訊息寫進 session，所以系統提示詞那格在第一次 `agent_settled` 之前只能是「—」。
 - **`externals.sync()` 把錯誤吃掉**：`src/lib/externals.svelte.ts` 的 `sync()` 是空的 `catch`，後端沒有 `register_external_paths`／`read_external_file` 時它靜默失敗，右鍵就變成「這個檔不在工作區裡、也不是本輪看過的外部檔」—— 完全指錯方向。看到那句話先確認 exe 比 `src-tauri/src/files.rs` 新。`PaneLauncher.svelte:74` 的登記是 `void externals.sync(...)` 不等待，手快右鍵會搶在回包前，所以 `FileContextMenu.svelte` 的 `systemAction()` 會先補送一次再叫命令。
 - **opener 的 `open-path` scope 已經收掉了**：capability 只留 `opener:default`（browser 分頁的 `openUrl` 用），「在檔案總管中顯示」與「用預設應用程式開啟」改走自己寫的 Rust 命令（`files.rs` 的 `reveal_in_file_manager`／`open_with_default_app`，白名單在 Rust 端驗）。不要為了省事把 `opener:allow-open-path` 加回 `**` —— 那等於讓 webview 裡任何程式碼都能叫系統開整顆硬碟。
+- **MCP 是 `pi-mcp-adapter` 在管，不是 `-builtin:mcp`**：`settings.json` 的 `extensions` 裡那顆 `-builtin:mcp` 碰不到 `mcp.json`，改它的 `enabled` 對 MCP 一點影響也沒有；真正讀 `~/.pi/agent/mcp.json`、把 tools 掛進會話的是 `pi-mcp-adapter`。所以「MCP 開關」要藍在 adapter 上（`capabilities.rs` 就是這樣寫的）。
+- **Skill 關掉是加 `-name` 前綴，不是擬檔**：`settings.json` 的 `skills` 陣列是 `+name`／`-name` 的覆寫清單，關掉一顆等於插一條 `-name`；如果把 `SKILL.md` 擬掉或改名，pi 下次掃描會重新找到它（而且使用者的檔案不該被我們動）。
+- **`mcp.json` 的段落不能直接刪**：pi 對已知的預設項目有「自動復活」行為，移除段落後下次啟動又被補回去 —— 要真的關掉得留著段落並設 `"enabled": false`（`hidden: true` 才是從 GUI 清單徹底抽掉）。
 
 ## 前端／dev
 

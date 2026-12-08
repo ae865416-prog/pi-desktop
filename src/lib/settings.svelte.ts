@@ -32,6 +32,8 @@ type Stored = {
   rightPaneWidth?: number | null;
   /** 按過「稍後再問」的工作區（原字串）：那個資料夾不再自動彈信任詢問 */
   trustSnoozed?: string[];
+  /** 置頂的會話（`session.path`）：左欄固定排在最上面 */
+  pinnedSessions?: string[];
 };
 
 /**
@@ -178,6 +180,13 @@ class SettingsStore {
    * 真正的答案（信任／不信任）在 Rust 的 `state.json`，這裡只記「別再自動問」。
    */
   trustSnoozed = $state<string[]>([]);
+  /**
+   * 置頂的會話（存 `session.path` 完整路徑）。
+   *
+   * 為什麼存在 localStorage 而不是改 pi 的會話檔：置頂純粹是本程式的顯示偏好，
+   * 寫進 `.jsonl` 會讓 TUI 那邊也多出一個不認識的欄位。
+   */
+  pinnedSessions = $state<string[]>([]);
 
   constructor() {
     const stored = readStored();
@@ -198,6 +207,7 @@ class SettingsStore {
         ? fromStored(stored.rightPaneWidth, "right")
         : null;
     this.trustSnoozed = stored.trustSnoozed ?? [];
+    this.pinnedSessions = stored.pinnedSessions ?? [];
     // 舊設定裡的寫法（例如 `D:\\\\a\\\\b`）讀進來收一次就順手寫回去，
     // 不要讓它下次又被讀回來：同一顆資料夾換一種寫法，pi 的會話清單就對不上。
     if (stored.rawWorkspace && stored.rawWorkspace !== this.workspace) this.#persist();
@@ -316,6 +326,28 @@ class SettingsStore {
     this.#persist();
   }
 
+  /** 這筆會話有沒有置頂 */
+  isPinned(path: string): boolean {
+    return this.pinnedSessions.includes(path);
+  }
+
+  /** 置頂／取消置頂（沒有就插到最前面，最新的置頂排第一個） */
+  togglePin(path: string): void {
+    if (!path) return;
+    this.pinnedSessions = this.isPinned(path)
+      ? this.pinnedSessions.filter((item) => item !== path)
+      : [path, ...this.pinnedSessions];
+    this.#persist();
+  }
+
+  /** 會話被刪掉時把置頂一起清掉（不然清單上會留一條永遠對不上的路徑） */
+  forgetPinned(paths: string[]): void {
+    const next = this.pinnedSessions.filter((item) => !paths.includes(item));
+    if (next.length === this.pinnedSessions.length) return;
+    this.pinnedSessions = next;
+    this.#persist();
+  }
+
   #persist(): void {
     const body: Stored = {
       workspace: this.workspace,
@@ -329,6 +361,7 @@ class SettingsStore {
       leftPaneWidth: this.leftPaneWidth,
       rightPaneWidth: this.rightPaneWidth,
       trustSnoozed: this.trustSnoozed.length > 0 ? this.trustSnoozed : undefined,
+      pinnedSessions: this.pinnedSessions.length > 0 ? this.pinnedSessions : undefined,
     };
     try {
       globalThis.localStorage?.setItem(KEY, JSON.stringify(body));

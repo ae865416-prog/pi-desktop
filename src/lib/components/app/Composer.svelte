@@ -14,6 +14,7 @@
   import { Button } from "$lib/components/ui/button/index.js";
   import * as Select from "$lib/components/ui/select/index.js";
   import PopoverPanel from "$lib/components/app/PopoverPanel.svelte";
+  import CapabilityPopover from "$lib/components/app/capabilities/CapabilityPopover.svelte";
   import { rpc, type SlashCommand, type Tier } from "$lib/rpc.svelte.js";
   import { composer } from "$lib/composer.svelte.js";
   import { settings } from "$lib/settings.svelte.js";
@@ -275,6 +276,20 @@
     );
   });
 
+  /**
+   * 按供應商分組（自訂供應商一多，平鋪清單看不出哪個模型是哪家的）。
+   * 分組只影響「顯示」，改了搜尋一樣是整個清單在篩，不用先選供應商才能找。
+   */
+  const modelGroups = $derived.by(() => {
+    const map = new Map<string, (typeof rpc.models)[number][]>();
+    for (const model of filteredModels) {
+      const list = map.get(model.provider);
+      if (list) list.push(model);
+      else map.set(model.provider, [model]);
+    }
+    return [...map.entries()].map(([provider, models]) => ({ provider, models }));
+  });
+
   /** 上下文還剩多少可以塞 */
   const remainingTokens = $derived.by(() => {
     const usage = rpc.contextUsage;
@@ -434,6 +449,7 @@
       </div>
 
       <div class="flex shrink-0 items-center gap-1.5">
+        <CapabilityPopover compact={viewport.narrow} />
         {#if rpc.models.length}
           <!-- 模型＋思考檔位：同一顆按鈕，展開後左邊選模型、右邊選思考 -->
           <PopoverPanel align="right" width="w-[26rem]">
@@ -465,20 +481,26 @@
                   />
                 </div>
                 <div class="min-h-0 flex-1 overflow-y-auto p-1">
-                  {#each filteredModels as model (`${model.provider}::${model.id}`)}
-                    {@const key = `${model.provider}::${model.id}`}
-                    <button
-                      type="button"
-                      class="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-[11px] transition-colors hover:bg-muted/60 {key ===
-                      modelKey
-                        ? 'text-foreground'
-                        : 'text-muted-foreground'}"
-                      onclick={() => onModelChange(key)}
-                    >
-                      <Check class="size-3 shrink-0 {key === modelKey ? 'opacity-100' : 'opacity-0'}" />
-                      <span class="truncate">{model.name}</span>
-                      <span class="ml-auto shrink-0 text-[10px] opacity-60">{model.provider}</span>
-                    </button>
+                  {#each modelGroups as group (group.provider)}
+                    <div class="px-2 pt-1 pb-0.5 text-[10px] font-medium text-muted-foreground/70">
+                      {group.provider}
+                    </div>
+                    {#each group.models as model (`${model.provider}::${model.id}`)}
+                      {@const key = `${model.provider}::${model.id}`}
+                      <button
+                        type="button"
+                        class="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-[11px] transition-colors hover:bg-muted/60 {key ===
+                        modelKey
+                          ? 'text-foreground'
+                          : 'text-muted-foreground'}"
+                        onclick={() => onModelChange(key)}
+                      >
+                        <Check
+                          class="size-3 shrink-0 {key === modelKey ? 'opacity-100' : 'opacity-0'}"
+                        />
+                        <span class="truncate">{model.name}</span>
+                      </button>
+                    {/each}
                   {/each}
                   {#if filteredModels.length === 0}
                     <div class="px-2 py-4 text-center text-[11px] text-muted-foreground">

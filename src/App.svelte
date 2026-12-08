@@ -5,6 +5,7 @@
   import LeftPane from "$lib/components/app/LeftPane.svelte";
   import RightPane from "$lib/components/app/RightPane.svelte";
   import Toaster from "$lib/components/app/Toaster.svelte";
+  import CapabilityCenter from "$lib/components/app/CapabilityCenter.svelte";
   import * as Sheet from "$lib/components/ui/sheet/index.js";
   import { rpc } from "$lib/rpc.svelte.js";
   import { rightPane } from "$lib/rightPane.svelte.js";
@@ -103,4 +104,6 @@
   </div>
   <!-- 全域 Toast（複製路徑這類一次性回饋），掛在最上層才不會被側欄裁掉 -->
   <Toaster />
+  <!-- 設定中心：左欄的 ⚙️／🧩 與輸入框的 ⚡ 都叫同一份，所以只掛這一次 -->
+  <CapabilityCenter />
 </div>

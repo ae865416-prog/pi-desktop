@@ -1,3 +1,4 @@
+mod capabilities;
 mod files;
 mod git;
 mod models;
@@ -118,6 +119,15 @@ pub fn run() {
             trust::workspace_trust,
             trust::set_workspace_trust,
             models::probe_models,
+            capabilities::read_capabilities,
+            capabilities::save_provider,
+            capabilities::delete_provider,
+            capabilities::test_provider,
+            capabilities::set_skill_exposed,
+            capabilities::set_extension_enabled,
+            capabilities::save_mcp_server,
+            capabilities::delete_mcp_server,
+            capabilities::set_mcp_enabled,
             preview::preview_page,
             preview::probe_local_url,
             preview::probe_local_url_async

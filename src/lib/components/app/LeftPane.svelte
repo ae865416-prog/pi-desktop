@@ -1,12 +1,18 @@
 <script lang="ts">
   import { open } from "@tauri-apps/plugin-dialog";
+  import ChevronRight from "@lucide/svelte/icons/chevron-right";
   import FolderOpen from "@lucide/svelte/icons/folder-open";
   import ListChecks from "@lucide/svelte/icons/list-checks";
   import PanelLeftClose from "@lucide/svelte/icons/panel-left-close";
   import Pencil from "@lucide/svelte/icons/pencil";
+  import Pin from "@lucide/svelte/icons/pin";
+  import PinOff from "@lucide/svelte/icons/pin-off";
   import Play from "@lucide/svelte/icons/play";
+  import Plus from "@lucide/svelte/icons/plus";
+  import Puzzle from "@lucide/svelte/icons/puzzle";
   import RefreshCw from "@lucide/svelte/icons/refresh-cw";
   import Search from "@lucide/svelte/icons/search";
+  import Settings from "@lucide/svelte/icons/settings";
   import ShieldAlert from "@lucide/svelte/icons/shield-alert";
   import ShieldCheck from "@lucide/svelte/icons/shield-check";
   import ShieldQuestion from "@lucide/svelte/icons/shield-question";
@@ -22,6 +28,7 @@
     DialogHeader,
     DialogTitle,
   } from "$lib/components/ui/dialog/index.js";
+  import { capabilities } from "$lib/capabilities.svelte.js";
   import { gitChanges } from "$lib/gitChanges.svelte.js";
   import { rpc, type PiSession } from "$lib/rpc.svelte.js";
   import { MAX_LEFT_PANE_WIDTH, MIN_LEFT_PANE_WIDTH, settings } from "$lib/settings.svelte.js";
@@ -63,30 +70,62 @@
   });
 
   /**
-   * 依更新時間分組：今天／昨天／本週／本月／更早。
-   * 一兩百筆平鋪在一起根本找不到人，分組之後「上周那個」至少有個方向。
+   * 分組：`置頂`（有才顯示）／`今天`／`過去 7 天`／`更早`。
+   * 一兩百筆平鋪在一起根本找不到人，分組之後「上週那個」至少有個方向。
+   * 置頂排在前面而且是照自己排的（新加的在前），不受時間影響。
    */
   const sessionGroups = $derived.by(() => {
     const day = 24 * 60 * 60 * 1000;
     const now = new Date();
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-    const buckets: { label: string; items: PiSession[] }[] = [
-      { label: "今天", items: [] },
-      { label: "昨天", items: [] },
-      { label: "本週", items: [] },
-      { label: "本月", items: [] },
-      { label: "更早", items: [] },
-    ];
-    for (const session of filteredSessions) {
-      const ms = session.updated_ms;
-      if (ms >= startOfToday) buckets[0]?.items.push(session);
-      else if (ms >= startOfToday - day) buckets[1]?.items.push(session);
-      else if (ms >= startOfToday - 7 * day) buckets[2]?.items.push(session);
-      else if (ms >= startOfToday - 31 * day) buckets[3]?.items.push(session);
-      else buckets[4]?.items.push(session);
+    const byPath = new Map(rpc.sessions.map((session) => [session.path, session]));
+    /* 置頂只留「還活著的且沒被搜尋篩掉」：會話被刪了，那條 id 不該繼續黏在設定裡 */
+    const visible = new Set(filteredSessions.map((session) => session.path));
+    const pinned = settings.pinnedSessions
+      .filter((path) => visible.has(path))
+      .map((path) => byPath.get(path))
+      .filter((session): session is PiSession => session !== undefined);
+    const rest = filteredSessions.filter((session) => !settings.isPinned(session.path));
+
+    const buckets: { label: string; items: PiSession[]; pinnable: boolean }[] = [];
+    if (pinned.length > 0) buckets.push({ label: "置頂", items: pinned, pinnable: true });
+    const today: PiSession[] = [];
+    const week: PiSession[] = [];
+    const older: PiSession[] = [];
+    for (const session of rest) {
+      if (session.updated_ms >= startOfToday) today.push(session);
+      else if (session.updated_ms >= startOfToday - 7 * day) week.push(session);
+      else older.push(session);
     }
-    return buckets.filter((bucket) => bucket.items.length > 0);
+    if (today.length > 0) buckets.push({ label: "今天", items: today, pinnable: false });
+    if (week.length > 0) buckets.push({ label: "過去 7 天", items: week, pinnable: false });
+    if (older.length > 0) buckets.push({ label: "更早", items: older, pinnable: false });
+    return buckets;
   });
+
+  /** 分組收起來了沒（預設全部展開） */
+  let collapsedGroups = $state<string[]>([]);
+
+  function toggleGroup(label: string): void {
+    collapsedGroups = collapsedGroups.includes(label)
+      ? collapsedGroups.filter((item) => item !== label)
+      : [...collapsedGroups, label];
+  }
+
+  /** 右鍵選單：點在那一筆會話上（座標是視窗座標，選單是 fixed） */
+  let menu = $state<{ session: PiSession; x: number; y: number } | null>(null);
+
+  function openMenu(event: MouseEvent, session: PiSession): void {
+    event.preventDefault();
+    // 選單寬 120px、高約 92px：貼著視窗邊界翻到另一邊，不然會被切掉
+    const x = Math.min(event.clientX, window.innerWidth - 130);
+    const y = Math.min(event.clientY, window.innerHeight - 100);
+    menu = { session, x, y };
+  }
+
+  function closeMenu(): void {
+    menu = null;
+  }
 
   function isPicked(path: string): boolean {
     return picked.includes(path);
@@ -123,6 +162,10 @@
         confirmBatch = false;
         setSelectMode(false);
       }
+      // 刪成功的那幾筆不要再黏在置頂名單裡
+      settings.forgetPinned(
+        targets.filter((t) => !result.errors.some((e) => e.includes(t.path))).map((t) => t.path),
+      );
       picked = picked.filter((path) => rpc.sessions.some((session) => session.path === path));
     } catch (e) {
       batchError = e instanceof Error ? e.message : String(e);
@@ -150,6 +193,12 @@
     void settings.workspace;
     void rpc.cwd;
     void rpc.loadSessions();
+  });
+
+  // 底部工具列的「能力 N」要數字：開左欄就默默讀一次（store 自己防重複）
+  $effect(() => {
+    void settings.workspace;
+    void capabilities.load(settings.workspace ?? null);
   });
 
   // 沒問過信任的資料夾就彈一次（不問的話專案 extensions／skills 會被 pi 默默跳過）；
@@ -316,12 +365,19 @@
     deleteError = null;
     try {
       await rpc.deleteSession(target);
+      settings.forgetPinned([target.path]);
       pendingDelete = null;
     } catch (e) {
       deleteError = e instanceof Error ? e.message : String(e);
     } finally {
       deleteBusy = false;
     }
+  }
+
+  /** 只要檔名那一段（工作區選擇器只給一行，完整路徑在 title） */
+  function baseName(path: string): string {
+    const parts = path.split(/[\\/]/).filter(Boolean);
+    return parts.at(-1) ?? path;
   }
 
   /** 輸入框一出現就抓焦點（改名不用再點一下） */
@@ -367,25 +423,46 @@
   </div>
 
   <div class="min-h-0 flex-1 space-y-2 overflow-y-auto px-2 pb-2">
-    <div class="rounded-lg border border-sidebar-border bg-background/40 p-2">
-      <div class="truncate text-xs font-medium">工作區</div>
-      <div class="mt-1 truncate text-xs text-muted-foreground" title={workspace ?? ""}>
-        {workspace ?? "尚未綁定"}
+    <div class="space-y-1.5">
+      <!-- 工作區：單行就夠（資料夾圖示＋截斷檔名＋切換圖示），完整路徑放 title -->
+      <div class="flex items-center gap-1 rounded-md px-1 py-0.5 hover:bg-sidebar-accent">
+        <FolderOpen class="size-3.5 shrink-0 text-muted-foreground" />
+        <button
+          type="button"
+          class="min-w-0 flex-1 truncate text-left text-xs {workspace
+            ? 'text-foreground'
+            : 'text-muted-foreground'}"
+          title={workspace ?? "尚未綁定工作區（點一下選資料夾）"}
+          onclick={() => void pickWorkspace()}
+        >
+          {workspace ? baseName(workspace) : "選擇工作區"}
+        </button>
+        <button
+          type="button"
+          class="shrink-0 rounded p-0.5 text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
+          aria-label="切換工作區資料夾"
+          title="換資料夾"
+          onclick={() => void pickWorkspace()}
+        >
+          <RefreshCw class="size-3" />
+        </button>
       </div>
-      <div class="mt-2 flex gap-1.5">
-        <Button size="sm" variant="outline" class="flex-1" onclick={() => void pickWorkspace()}>
-          <FolderOpen class="size-3.5" />
-          {workspace ? "換資料夾" : "選擇資料夾"}
-        </Button>
-        <Button size="sm" disabled={!workspace || busy} onclick={() => void startSession()}>
-          <Play class="size-3.5" />
-          新會話
-        </Button>
-      </div>
+
+      <Button
+        class="w-full"
+        size="sm"
+        disabled={!workspace || busy}
+        title="新會話（Ctrl+N）"
+        onclick={() => void startSession()}
+      >
+        <Plus class="size-3.5" />
+        新會話
+      </Button>
+
       {#if workspace}
         <button
           type="button"
-          class="mt-1.5 flex w-full items-center gap-1 rounded px-1 py-0.5 text-[10px] text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
+          class="flex w-full items-center gap-1 rounded px-1 py-0.5 text-[10px] text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
           title="專案信任：決定 pi 要不要載入這個資料夾的 .pi/settings.json、project extensions 與 skills"
           onclick={() => {
             trustError = null;
@@ -474,12 +551,22 @@
         {:else}
           <div class="mt-1 max-h-52 space-y-0.5 overflow-y-auto">
             {#each sessionGroups as group (group.label)}
-              <div
-                class="sticky top-0 z-1 bg-sidebar px-1 pt-1 pb-0.5 text-[10px] font-medium text-muted-foreground/70"
+              {@const collapsed = collapsedGroups.includes(group.label)}
+              <!-- 分組標頭也可以點：一兩百筆的時候「先把更早收起來」比搜尋還常用 -->
+              <button
+                type="button"
+                class="sticky top-0 z-1 flex w-full items-center gap-0.5 bg-sidebar px-1 py-0.5 text-[10px] font-medium text-muted-foreground/70 hover:text-foreground"
+                aria-expanded={!collapsed}
+                onclick={() => toggleGroup(group.label)}
               >
-                {group.label}
-              </div>
-              {#each group.items as session (session.path)}
+                <ChevronRight
+                  class="size-2.5 shrink-0 transition-transform {collapsed ? '' : 'rotate-90'}"
+                />
+                <span class="truncate">{group.label}</span>
+                <span class="ml-auto tabular-nums opacity-60">{group.items.length}</span>
+              </button>
+              {#if !collapsed}
+                {#each group.items as session (session.path)}
                 {#if renaming === session.path}
                   <input
                     class="w-full rounded border border-sidebar-border bg-background px-1 py-0.5 text-xs text-foreground outline-none focus:border-ring"
@@ -507,6 +594,8 @@
                       : session.path === rpc.sessionPath
                         ? 'text-foreground'
                         : 'text-muted-foreground'}"
+                    oncontextmenu={(event) => openMenu(event, session)}
+                    role="group"
                   >
                     {#if selectMode}
                       <button
@@ -544,6 +633,27 @@
                       <div
                         class="flex shrink-0 items-center opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
                       >
+                        {#if settings.isPinned(session.path)}
+                          <button
+                            type="button"
+                            class="rounded p-0.5 text-primary hover:bg-background"
+                            aria-label={`取消置頂 ${session.title}`}
+                            title="取消置頂"
+                            onclick={() => settings.togglePin(session.path)}
+                          >
+                            <PinOff class="size-3" />
+                          </button>
+                        {:else}
+                          <button
+                            type="button"
+                            class="rounded p-0.5 text-muted-foreground hover:bg-background hover:text-foreground"
+                            aria-label={`置頂 ${session.title}`}
+                            title="置頂"
+                            onclick={() => settings.togglePin(session.path)}
+                          >
+                            <Pin class="size-3" />
+                          </button>
+                        {/if}
                         <button
                           type="button"
                           class="rounded p-0.5 text-muted-foreground hover:bg-background hover:text-foreground"
@@ -567,6 +677,7 @@
                   </div>
                 {/if}
               {/each}
+              {/if}
             {/each}
           </div>
         {/if}
@@ -613,6 +724,31 @@
     {/if}
   </div>
 
+  <!-- 底部固定工具列：設定與能力開關（兩個入口不要埋在會話清單裡） -->
+  <div class="flex shrink-0 items-center gap-1 border-t border-sidebar-border px-2 py-1">
+    <button
+      type="button"
+      class="flex min-w-0 flex-1 items-center gap-1 rounded px-1 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground"
+      title="設定中心：模型供應商／技能／MCP／擴展"
+      onclick={() => capabilities.openCenter("providers")}
+    >
+      <Settings class="size-3" />
+      <span class="truncate">設定</span>
+    </button>
+    <button
+      type="button"
+      class="flex min-w-0 flex-1 items-center gap-1 rounded px-1 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground"
+      title="能力開關（改了要重啟 pi）"
+      onclick={() => capabilities.openCenter("skills")}
+    >
+      <Puzzle class="size-3" />
+      <span class="truncate">能力</span>
+      {#if capabilities.enabledCount > 0}
+        <span class="tabular-nums opacity-70">{capabilities.enabledCount}</span>
+      {/if}
+    </button>
+  </div>
+
   <!-- pi 進程：壓在最左下角，小小的就好 -->
   <div class="shrink-0 border-t border-sidebar-border px-2 py-1 text-[10px] leading-tight">
     <div class="flex items-center gap-1">
@@ -645,6 +781,67 @@
       </div>
     {/if}
   </div>
+
+  <!-- 右鍵選單：`fixed` 定位 —— 掛在 overflow-y-auto 的清單裡用 absolute 會被裁掉 -->
+  {#if menu}
+    <div
+      class="fixed inset-0 z-40"
+      role="presentation"
+      onclick={closeMenu}
+      oncontextmenu={(event) => {
+        event.preventDefault();
+        closeMenu();
+      }}
+    ></div>
+    <div
+      class="fixed z-50 min-w-30 rounded-md border border-border bg-popover p-1 text-[11px] text-popover-foreground shadow-md"
+      style:left="{menu.x}px"
+      style:top="{menu.y}px"
+    >
+      <button
+        type="button"
+        class="flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left hover:bg-accent hover:text-accent-foreground"
+        onclick={() => {
+          const target = menu;
+          if (!target) return;
+          settings.togglePin(target.session.path);
+          closeMenu();
+        }}
+      >
+        {#if settings.isPinned(menu.session.path)}
+          <PinOff class="size-3" />
+          取消置頂
+        {:else}
+          <Pin class="size-3" />
+          置頂
+        {/if}
+      </button>
+      <button
+        type="button"
+        class="flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left hover:bg-accent hover:text-accent-foreground"
+        onclick={() => {
+          const target = menu?.session;
+          closeMenu();
+          if (target) startRename(target);
+        }}
+      >
+        <Pencil class="size-3" />
+        重新命名
+      </button>
+      <button
+        type="button"
+        class="flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left text-destructive hover:bg-accent"
+        onclick={() => {
+          const target = menu?.session;
+          closeMenu();
+          if (target) askDelete(target);
+        }}
+      >
+        <Trash2 class="size-3" />
+        刪除
+      </button>
+    </div>
+  {/if}
 
   <!-- 專案信任詢問（ADR-0009：答案進 GUI 自己的 state.json，絕不寫 ~/.pi/agent/trust.json） -->
   <Dialog

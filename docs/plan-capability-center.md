@@ -2,6 +2,9 @@
 
 > 2026-12-06 風指定的架構升級，還沒動任何一行程式。這份是「要什麼」＋「盤點到哪」＋「還沒查證的事」，
 > 開工前先把〈待查證〉那節補完，不然會邊做邊猜。
+>
+> **狀態：四大模組已全部實作完成**（後端 `src-tauri/src/capabilities.rs`、前端 `capabilities.svelte.ts` 與 `components/app/CapabilityCenter.svelte`），
+> 現況看 `docs/HANDOFF.md`；下面留需求與當初的查證結論當紀錄。
 
 ## 目標（四大模組，原文需求濃縮）
 
@@ -56,6 +59,14 @@
 - pi 官方文件（開工必讀）：`@earendil-works/pi-coding-agent/docs/` 的 `mcp.md`、`models-configuration.md`、`custom-provider.md`、`models.md`、`skills.md`、`extensions.md`、`configuration.md`。
 
 ## 待查證（動工前必做，別猜）
+
+**查證結論（已完成，2026-12-06）**
+1. MCP 是 `npm:pi-mcp-adapter` 接管，設定檔仍是 `~/.pi/agent/mcp.json`（`mcpServers` 格式，`command`／`url`／`env`）；`-builtin:mcp` 那顆不碰 `mcp.json`，改它沒用。寫入後 adapter 不會熱重讀，要重啟 pi。
+2. **沒有熱重載**：`rpc.rs` 只 spawn／kill，`/reload` 只在互動式 TUI 有效（`prompt` 送它不會執行）→ `skills`／`extensions`／`mcp` 改完一律標 `restartPending` 並提供重啟鈕；`models.json` 重跑 `probe_models` 即可。
+3. `settings.json` 的 `skills` 是 `+name`／`-name` 覆寫清單：`-` ＝排除該檔，pi 下次掃描不會載入；**不要**搬動 `SKILL.md`。
+4. 模型清單來自 pi 的 `get_available_models`／`probe_models`（Rust `probe_models` 會短命命一支 `pi --mode rpc --no-session -ne`），自訂 provider 存檔後重跑 probe 就有。
+5. `packages[].extensions` 才是載入來源，`extensions-disabled/` 只是停用區；真正「不載入」＝把 `id` 寫進 `settings.json` 的 `extensions` 並加 `-` 前綴。
+6. shadcn-svelte 本地已有 `dialog`／`popover`／`switch`／`tabs`（`src/lib/components/ui/`），不需要 `npx shadcn-svelte add`。
 
 1. **MCP 現在是哪一套在管**：`settings.json` 已停用 `-builtin:mcp` 又裝了 `pi-mcp-adapter` → 要找出 adapter 的設定檔（它自己的檔案還是仍是 `mcp.json`？）與格式（`command`／`url`／`env`）。跑 `pi mcp list` 對照；別改錯地方。還要確認「寫設定後它何時重讀」。
 2. **熱重載**：`rpc.rs` 只會 spawn／kill pi，**沒有任何 reload 命令**。要確認 pi 有沒有 RPC（或 slash 指令）能重讀 models／skills／MCP／extensions；沒有的話，「即時開關」只能靠「改檔＋重啟 pi」，那 UI 就要誠實標「需要重啟才會生效」並提供按鈕。
