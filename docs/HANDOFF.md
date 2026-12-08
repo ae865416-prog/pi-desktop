@@ -29,4 +29,5 @@
 ## 索引
 
 - 決策：`docs/adr/`；驗收腳本：`scripts/check-models.mjs [level]`、`scripts/check-gate.mjs readonly|confirm|full "<prompt>"`。
+- 探針：`scripts/README.md`（`cdp.mjs` 打執行中的視窗、`probe2/3/4.mjs` 打 headless chrome）；暫存、截圖、log 一律丟 `tmp/`（不進版控）。
 - 實機驗證走 CDP：`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222 npx tauri dev`（直接跑 exe 不生效），`/json/list` 取 target 後 `Page.captureScreenshot` 看畫面、`Runtime.evaluate` 打 invoke 驗命令。

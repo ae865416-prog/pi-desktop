@@ -15,6 +15,7 @@
 - **憑證與 token 一律不進版控**，也不寫進 ADR、HANDOFF、commit message、程式碼註解。需要範例就放 `.env.example`（已在 ignore 白名單）。
 - `AGENTS.md` 本身要進版控（它是給 agent 的專案規則）；個人路徑／私事寫 `AGENTS.override.md`，該檔已被忽略。
 - 發現疑似機密檔被 `git status` 列出時，先停下告知使用者，不要自行 commit 或改寫歷史。
+- 測試腳本、探針、截圖、備份等垃圾殘留物放在專案下tmp，不得放進C槽或其他槽任何地方。
 - 正確做法：按 PID 殺（`kill <pid>` / `taskkill /F /PID <pid>`）；要用名稱就只能指定**自家程式**（`/IM pi-desktop.exe`）；vite／dev server 先 `netstat -ano | grep "<port>"`（或 `Get-NetTCPConnection -LocalPort <port>`，走 pwsh 逃生門）找 PID 再殺。
 
 
