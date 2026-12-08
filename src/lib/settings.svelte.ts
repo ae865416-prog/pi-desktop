@@ -17,6 +17,8 @@ export type PaneSide = "left" | "right";
 
 type Stored = {
   workspace?: string | null;
+  /** 設定檔裡「原本」的寫法（收斂前），只用來判斷要不要把收斂後的値寫回去 */
+  rawWorkspace?: string | null;
   model?: ModelRef | null;
   thinkingLevel?: string;
   leftPaneOpen?: boolean;
@@ -97,6 +99,7 @@ function readStored(): Stored {
         typeof data.workspace === "string" && data.workspace
           ? cleanWorkspacePath(data.workspace)
           : undefined,
+      rawWorkspace: typeof data.workspace === "string" && data.workspace ? data.workspace : undefined,
       model:
         model && typeof model.provider === "string" && typeof model.id === "string"
           ? { provider: model.provider, id: model.id }
@@ -197,7 +200,7 @@ class SettingsStore {
     this.trustSnoozed = stored.trustSnoozed ?? [];
     // 舊設定裡的寫法（例如 `D:\\\\a\\\\b`）讀進來收一次就順手寫回去，
     // 不要讓它下次又被讀回來：同一顆資料夾換一種寫法，pi 的會話清單就對不上。
-    if (stored.workspace && stored.workspace !== this.workspace) this.#persist();
+    if (stored.rawWorkspace && stored.rawWorkspace !== this.workspace) this.#persist();
   }
 
   /** 左欄實際吃的寬度：拖過就 px，沒拖過交給 clamp 流體縮放 */

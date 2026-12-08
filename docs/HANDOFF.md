@@ -2,6 +2,8 @@
 
 ## 現在狀態
 
+- **會話清單空白的 bug 修好了（`3883591`）**：凶首是設定檔裡的 `workspace` 沉積了重複分隔符（`D:\\\\Deepseek…`），算出來的 `workspace_key()` 對不上 pi 建的會話資料夾，所以畫面一直說「這個路徑沒有 Pi 會話」，按重新整理也只是重打同一個壞路徑。現在讀設定就收斂分隔符並自己寫回（`Stored.rawWorkspace` 比到不同就 `#persist()`）、`rpc.loadSessions()` 不再把「pi 還沒綁 cwd」當成「沒有會話」（顯示「pi 還沒綁上這個資料夾」）、`refreshSessions()` 會先把 pi 叫起來再問、Rust 的 `workspace_dir()` 多了大小寫 fallback。正式版（`npx tauri build --no-bundle`）驗收：左欄 12 筆分組正常、`pi-desktop:settings` 裡的 workspace 已是 2 個反斜線。
+
 - **右欄六項技術債全清掉了**：`file` 分頁可以真的改（CodeMirror `readOnly:false`＋「編輯」鈕切成 `contenteditable`、改到就冒 dirty 點與`儲存`鈕、`Ctrl+S` 也存）—— 寫回走新的 `write_workspace_file`（同一道 `resolve_in_workspace`、只寫已存在的檔、8 MB 上限，回 `FileWrite { path, bytes }`），存完 `rightPane.markFileSaved()` 把同一個檔的所有分頁一起換成新內容；檔案總管換成 `list_workspace_tree_stream`（邊走邊丟 `briefing-tree-progress`，前端顯示「掃描中… 已找到 N 筆」），換工作區就自動重掃並清掉展開／過濾狀態；分頁多了 `closeAll()` 與 `reopenLast()`（`MAX_CLOSED_TABS=10`、後進先出、只活在這次執行期）；會話清單 `list_sessions` 多了 `limit`（預設 200、上限 500，以前死 50）。
 - **會話清單搜尋／分組／多選刪除**：超過 3 筆才冒出搜尋框（標題／id／路徑）、清單按「今天／昨天／更早」分組、`多選刪除` 進去後一鍵丟資源回收桶（`rpc.deleteSessions()`，動到正在聊的那筆就先開新會話，最後只重掃一次清單，二次確認框會把要刪的列出來）。
 - **`browser` 分頁自己會回來**：dev server 中途掛掉就顯示「連不上 —— 它回來就自動重新載入」＋`馬上重試`，探測回來後 iframe 自動重載（`probe_local_url` 現在把所有解析位址都試一輪，`localhost` 先給 `::1` 而 server 只聽 v4 時不會再誤報）。
