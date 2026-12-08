@@ -20,7 +20,11 @@
 
 ## 下一步
 
-- 技術債清單清空了，等風派新的；`docs/adr/` 裡還沒實作的決策自己數一下。
+- **能力中心大改（風指定的四大模組）—— 需求、盤點、待查證全寫在 `docs/plan-capability-center.md`**，下個視窗直接從那份的〈待查證〉開始，先別寫碼：
+  - 左欄重整（緊湊工作區＋全寬 `+ 新會話`、`置頂/今天/過去 7 天/更早` 分組、hover 右鍵置頂／改名／刪除、底部 `⚙️ 設定`＋`🧩 能力(N)`）。
+  - 統一設定中心四分頁：自訂模型供應商（寫 `~/.pi/agent/models.json` 的 `providers`）、Skills 暴露開關（`settings.json` 的 `skills` 帶 `+`/`-` 前綴）、MCP（先確認 `pi-mcp-adapter` 跟 `-builtin:mcp` 誰在管）、擴展開關。
+  - 輸入框底部 `⚡ 能力` Popover（即時開關）。
+- 技術債清單清空了，其餘等風派。
 
 ## 踩坑
 
@@ -30,6 +34,6 @@
 
 ## 索引
 
-- 決策：`docs/adr/`；驗收腳本：`scripts/check-models.mjs [level]`、`scripts/check-gate.mjs readonly|confirm|full "<prompt>"`。
+- 決策：`docs/adr/`；大改計畫：`docs/plan-capability-center.md`；驗收腳本：`scripts/check-models.mjs [level]`、`scripts/check-gate.mjs readonly|confirm|full "<prompt>"`。
 - 探針：`scripts/README.md`（`cdp.mjs` 打執行中的視窗、`probe2/3/4.mjs` 打 headless chrome）；暫存、截圖、log 一律丟 `tmp/`（不進版控）。
 - 實機驗證走 CDP：`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222 npx tauri dev`（直接跑 exe 不生效），`/json/list` 取 target 後 `Page.captureScreenshot` 看畫面、`Runtime.evaluate` 打 invoke 驗命令。
