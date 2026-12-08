@@ -551,7 +551,11 @@ mod tests {
 
         // 設定檔存小寫磁碟機代號也要找得到（Windows 不分大小寫；fallback 是給大小寫敏感檔案系統用的）
         let found = workspace_dir(&root, "d:\\deepseek projects\\pi desktop");
-        assert!(found.is_dir(), "應該找得到實際的會話資料夾：{}", found.display());
+        assert!(
+            found.is_dir(),
+            "應該找得到實際的會話資料夾：{}",
+            found.display()
+        );
         assert!(found.join("2026-01-01T00-00-00Z_abc.jsonl").is_file());
 
         // 沒跑過 pi 的工作區：回原來的拼法（呼叫端會看到 is_dir() = false）

@@ -45,7 +45,9 @@ pub struct FileSlice {
 /// 只做人話層級的整理（去引號、換磁碟機寫法），**不碰 `..`** —— 有沒有逃出工作區
 /// 仍然由 `canonicalize()` 判。
 pub fn normalize_input(raw: &str) -> String {
-    let trimmed = raw.trim().trim_matches(|c| c == '"' || c == '\'' || c == '`');
+    let trimmed = raw
+        .trim()
+        .trim_matches(|c| c == '"' || c == '\'' || c == '`');
     let lower = trimmed.to_ascii_lowercase();
     // `/mnt/`、`/cygdrive/` 兩種別名先試，再退回單斜線
     let tail = lower
@@ -72,7 +74,11 @@ pub fn normalize_input(raw: &str) -> String {
     } else {
         return trimmed.to_string();
     };
-    format!("{}:\\{}", drive.to_ascii_uppercase(), rest.replace('/', "\\"))
+    format!(
+        "{}:\\{}",
+        drive.to_ascii_uppercase(),
+        rest.replace('/', "\\")
+    )
 }
 
 /// `fs::canonicalize` 在 Windows 會回 `\\?\C:\…`（verbatim 前綴）；
@@ -181,7 +187,11 @@ pub struct FileWrite {
 /// 一樣進不來；只寫已存在的檔（建新檔走 agent，不在這裡長），
 /// 而且擋在 8 MB 以下 —— 超過就不是「順手改兩行」，用編輯器／agent 去做。
 #[tauri::command]
-pub fn write_workspace_file(workspace: String, path: String, text: String) -> Result<FileWrite, String> {
+pub fn write_workspace_file(
+    workspace: String,
+    path: String,
+    text: String,
+) -> Result<FileWrite, String> {
     const MAX_WRITE_BYTES: u64 = 8 * 1024 * 1024;
     let root = fs::canonicalize(&workspace).map_err(|e| format!("工作區打不開：{e}"))?;
     let target = resolve_in_workspace(&root, &path)?;
@@ -559,8 +569,16 @@ fn walk_tree_reporting(
         }
     }
     let by_name = |a: &PathBuf, b: &PathBuf| {
-        let left = a.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-        let right = b.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+        let left = a
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_lowercase();
+        let right = b
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_lowercase();
         left.cmp(&right)
     };
     dirs.sort_by(by_name);
@@ -654,8 +672,8 @@ mod tests {
         fs::create_dir_all(temp.path().join(".git")).expect("建 .git");
         fs::write(temp.path().join("README.md"), "hi").expect("寫 README");
 
-        let tree = list_workspace_tree(temp.path().to_string_lossy().into_owned())
-            .expect("應該掃得到");
+        let tree =
+            list_workspace_tree(temp.path().to_string_lossy().into_owned()).expect("應該掃得到");
         let paths: Vec<&str> = tree.entries.iter().map(|e| e.path.as_str()).collect();
         assert_eq!(paths, vec!["src", "src/main.ts", "README.md"], "{paths:?}");
         assert!(tree.entries[0].is_dir);
@@ -750,7 +768,10 @@ mod tests {
     fn msys_paths_become_windows_paths() {
         // Git Bash：`/c/Users/…`；WSL：`/mnt/c/…`；Cygwin：`/cygdrive/c/…`
         assert_eq!(normalize_input("/c/Users/icy/x.ts"), r"C:\Users\icy\x.ts");
-        assert_eq!(normalize_input("/mnt/c/Users/icy/x.ts"), r"C:\Users\icy\x.ts");
+        assert_eq!(
+            normalize_input("/mnt/c/Users/icy/x.ts"),
+            r"C:\Users\icy\x.ts"
+        );
         assert_eq!(
             normalize_input("/cygdrive/d/Deepseek Projects/a.md"),
             r"D:\Deepseek Projects\a.md"
@@ -771,8 +792,8 @@ mod tests {
         let outside_text = outside.to_string_lossy().into_owned();
         let allowlist = ExternalAllowlist::default();
 
-        let denied = read_external(&allowlist, &root, &outside_text)
-            .expect_err("沒登記過的外部檔要擋");
+        let denied =
+            read_external(&allowlist, &root, &outside_text).expect_err("沒登記過的外部檔要擋");
         assert!(denied.contains("操作紀錄"), "{denied}");
 
         let resolved = register_external(&allowlist, &root, std::slice::from_ref(&outside_text));
@@ -795,7 +816,10 @@ mod tests {
         let flags = register_external(
             &allowlist,
             &root,
-            &["src/main.ts".to_string(), "/c/definitely/not/here.ts".to_string()],
+            &[
+                "src/main.ts".to_string(),
+                "/c/definitely/not/here.ts".to_string(),
+            ],
         );
         // 工作區內的照樣回路徑（右鍵動作要用），不存在的回 None
         assert!(flags[0].as_deref().is_some_and(|p| p.ends_with("main.ts")));
@@ -808,7 +832,8 @@ mod tests {
         let root = temp.path().to_string_lossy().into_owned();
         let allowlist = ExternalAllowlist::default();
         register_external(&allowlist, &root, &["src/main.ts".to_string()]);
-        let error = read_external(&allowlist, &root, "src/main.ts").expect_err("工作區內的不走這條");
+        let error =
+            read_external(&allowlist, &root, "src/main.ts").expect_err("工作區內的不走這條");
         assert!(error.contains("工作區裡"), "{error}");
     }
 

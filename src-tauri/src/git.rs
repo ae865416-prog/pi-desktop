@@ -136,11 +136,17 @@ fn lexical_relative(root: &Path, path: &str) -> Result<String, String> {
             let text = text.strip_prefix("//?/").unwrap_or(&text).to_string();
             let prefix = format!("{}/", text.to_lowercase());
             // 大小寫只可能差在磁碟機代號（ASCII），byte 長度不會跑掉
-            lower_raw.strip_prefix(&prefix).map(|_| raw[prefix.len()..].to_string())
+            lower_raw
+                .strip_prefix(&prefix)
+                .map(|_| raw[prefix.len()..].to_string())
         };
-        match strip(root).or_else(|| strip(&root.canonicalize().unwrap_or_else(|_| root.to_path_buf()))) {
+        match strip(root)
+            .or_else(|| strip(&root.canonicalize().unwrap_or_else(|_| root.to_path_buf())))
+        {
             Some(rest) => rest,
-            None if lower_raw == lowered_root(root) => return Err("這是工作區本身，不是檔案".into()),
+            None if lower_raw == lowered_root(root) => {
+                return Err("這是工作區本身，不是檔案".into())
+            }
             None => return Err(format!("超出工作區範圍，拒絕讀取：{path}")),
         }
     } else {
