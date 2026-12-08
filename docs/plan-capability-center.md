@@ -83,3 +83,10 @@
 4. 模組 2-3（MCP）：等 1、2 查證完。
 5. 模組 3（`⚡ 能力` Popover）：把 2-2／2-3／2-4 的 store 拉出來共用。
 6. 最後統一驗收（正式版 `npx tauri build --no-bundle` 起 exe，CDP 讀 DOM 驗，不要只看 dev）。
+
+## 進度（2026-12-08）
+
+- 四大模組全數落地：左欄重整＋友善時間分組、模型供應商（含進階採樣參數）、技能庫、MCP、擴展（含 `kind` 粗分類與套件名 label）。
+- 新增沒在原始需求裡的第五分頁「Agent 工具」（`settings.json → defaultTools`，內建＋擴展註冊的工具都在同一張清單）。
+- 權限四段：多了 `unrestricted`，並修好「每個會話記住自己那一段」（`src/lib/tiers.ts` 的 key 要 normalize，不然 `D:\a\b` 跟 `D:/a/b` 永遠對不上）。
+- 剩下 `probe_models` 沒重試鈕、工具掃描抓不到動態註冊（`ctx_*`／`web_search`）—— 放在 `docs/HANDOFF.md` 的「下一步」。

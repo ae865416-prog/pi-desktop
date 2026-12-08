@@ -5,6 +5,7 @@ mod models;
 mod preview;
 mod rpc;
 mod sessions;
+mod tools;
 mod trust;
 mod window_state;
 
@@ -105,6 +106,7 @@ pub fn run() {
             files::reveal_in_file_manager,
             files::open_with_default_app,
             files::workspace_paths_exist,
+            files::save_pasted_image,
             files::list_workspace_tree,
             files::list_workspace_tree_stream,
             git::git_changes,
@@ -121,6 +123,7 @@ pub fn run() {
             models::probe_models,
             capabilities::read_capabilities,
             capabilities::save_provider,
+            capabilities::save_model_config,
             capabilities::delete_provider,
             capabilities::test_provider,
             capabilities::set_skill_exposed,
@@ -128,6 +131,7 @@ pub fn run() {
             capabilities::save_mcp_server,
             capabilities::delete_mcp_server,
             capabilities::set_mcp_enabled,
+            tools::set_tool_enabled,
             preview::preview_page,
             preview::probe_local_url,
             preview::probe_local_url_async

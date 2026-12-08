@@ -21,14 +21,17 @@
   import SkillsTab from "$lib/components/app/capabilities/SkillsTab.svelte";
   import McpTab from "$lib/components/app/capabilities/McpTab.svelte";
   import ExtensionsTab from "$lib/components/app/capabilities/ExtensionsTab.svelte";
+  import ToolsTab from "$lib/components/app/capabilities/ToolsTab.svelte";
+  import Wrench from "@lucide/svelte/icons/wrench";
 
-  type TabKey = "providers" | "skills" | "mcp" | "extensions";
+  type TabKey = "providers" | "skills" | "mcp" | "extensions" | "tools";
 
   const tabs: { key: TabKey; label: string; hint: string; icon: typeof Cpu }[] = [
     { key: "providers", label: "模型供應商", hint: "models.json", icon: Cpu },
     { key: "skills", label: "技能庫", hint: "SKILL.md", icon: Sparkles },
     { key: "mcp", label: "MCP 伺服器", hint: "mcp.json", icon: Plug },
     { key: "extensions", label: "擴展", hint: "extensions", icon: Puzzle },
+    { key: "tools", label: "Agent 工具", hint: "defaultTools", icon: Wrench },
   ];
 
   const workspace = $derived(rpc.cwd ?? null);
@@ -59,7 +62,10 @@
   }
 </script>
 
-<Dialog.Root bind:open={capabilities.centerOpen}>
+<Dialog.Root
+  open={capabilities.centerOpen}
+  onOpenChange={(next) => (capabilities.centerOpen = next)}
+>
   <Dialog.Content class="flex h-[min(82vh,660px)] max-w-3xl flex-col gap-0 overflow-hidden p-0 sm:max-w-3xl">
     <Dialog.Header class="shrink-0 border-b border-border/60 px-4 py-3">
       <Dialog.Title class="text-sm">設定中心</Dialog.Title>
@@ -73,7 +79,7 @@
         class="flex shrink-0 items-center gap-2 border-b border-border/60 bg-amber-500/10 px-4 py-2 text-[11px] text-amber-600 dark:text-amber-400"
       >
         <TriangleAlert class="size-3.5 shrink-0" />
-        <span class="min-w-0 flex-1">技能／擴展／MCP 要重啟 pi 才會生效</span>
+        <span class="min-w-0 flex-1">技能／擴展／MCP／工具要重啟 pi 才會生效</span>
         <Button size="xs" variant="outline" disabled={restarting} onclick={() => void restartPi()}>
           {#if restarting}
             <Loader class="size-3 animate-spin" />
@@ -107,6 +113,10 @@
               <span class="shrink-0 tabular-nums text-[10px] opacity-60">
                 {capabilities.enabledMcp}
               </span>
+            {:else if item.key === "tools" && capabilities.tools.length > 0}
+              <span class="shrink-0 tabular-nums text-[10px] opacity-60">
+                {capabilities.enabledTools}
+              </span>
             {/if}
           </button>
         {/each}
@@ -132,6 +142,8 @@
           <SkillsTab {workspace} />
         {:else if capabilities.centerTab === "mcp"}
           <McpTab {workspace} />
+        {:else if capabilities.centerTab === "tools"}
+          <ToolsTab {workspace} />
         {:else}
           <ExtensionsTab {workspace} />
         {/if}

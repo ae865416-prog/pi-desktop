@@ -56,12 +56,16 @@ struct ExitPayload {
     pid: u32,
 }
 
-/// 權限三段（ADR-0003）：readonly／confirm／full。
+/// 權限四段（ADR-0003）：readonly／confirm／full／unrestricted。
+///
+/// `full` 是「不彈窗但仍然不准跑出工作區」；`unrestricted` 才是 pi 自己的預設
+/// （不掛任何限制，連路徑都不管）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tier {
     ReadOnly,
     Confirm,
     Full,
+    Unrestricted,
 }
 
 impl Tier {
@@ -73,7 +77,10 @@ impl Tier {
             .as_str()
         {
             "readonly" | "read-only" | "read_only" => Tier::ReadOnly,
-            "full" | "all" | "unrestricted" => Tier::Full,
+            // 舊的「全開」就是現在的「僅工作區」，`all` 留在這裡不要婁：舊 gate.json
+            // 若寫過 `all`，升成 unrestricted 等於默默放寬到可跑出工作區。
+            "full" | "workspace" | "all" => Tier::Full,
+            "unrestricted" | "unlimited" | "open" | "none" => Tier::Unrestricted,
             _ => Tier::Confirm,
         }
     }
@@ -83,6 +90,7 @@ impl Tier {
             Tier::ReadOnly => "readonly",
             Tier::Confirm => "confirm",
             Tier::Full => "full",
+            Tier::Unrestricted => "unrestricted",
         }
     }
 }
@@ -558,8 +566,8 @@ mod tests {
         assert!(envs.iter().any(|(k, _)| k == "PI_DESKTOP_WORKSPACE"));
         assert!(envs.iter().any(|(k, _)| k == "PI_DESKTOP_GATE_FILE"));
 
-        // confirm／full 不加 --tools
-        for tier in [Tier::Confirm, Tier::Full] {
+        // confirm／full／unrestricted 不加 --tools
+        for tier in [Tier::Confirm, Tier::Full, Tier::Unrestricted] {
             let cmd = build_pi_command(
                 "pi",
                 &cwd,
@@ -588,5 +596,20 @@ mod tests {
         assert_eq!(Tier::parse(Some("bogus")), Tier::Confirm);
         assert_eq!(Tier::parse(Some("readonly")), Tier::ReadOnly);
         assert_eq!(Tier::parse(Some("FULL")), Tier::Full);
+    }
+
+    /// 四段權限的字串對照：`all` 是舊的「全開」＝full，不能偷偷變成 unrestricted
+    #[test]
+    fn tier_parse_four_tiers() {
+        assert_eq!(Tier::parse(None), Tier::Confirm);
+        assert_eq!(Tier::parse(Some("readonly")), Tier::ReadOnly);
+        assert_eq!(Tier::parse(Some("confirm")), Tier::Confirm);
+        assert_eq!(Tier::parse(Some("full")), Tier::Full);
+        assert_eq!(Tier::parse(Some("all")), Tier::Full);
+        assert_eq!(Tier::parse(Some("unrestricted")), Tier::Unrestricted);
+        assert_eq!(Tier::parse(Some("open")), Tier::Unrestricted);
+        // 亂填一律退回最保守的 confirm，不能變成放行
+        assert_eq!(Tier::parse(Some("whatever")), Tier::Confirm);
+        assert_eq!(Tier::Unrestricted.as_str(), "unrestricted");
     }
 }

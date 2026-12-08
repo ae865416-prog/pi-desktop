@@ -2,21 +2,22 @@
  * pi-desktop gate extension（ADR-0003 / ADR-0009）
  *
  * 由 GUI 用 `pi -e <this file>` 逐進程掛載，不做全域安裝。
- * 三段權限由 gate.json 決定（GUI 每次 tool_call 前寫入）：
- *   readonly → 只准唯讀工具
- *   confirm  → 寫入／危險 bash 要使用者確認（30 秒沒回自動拒絕，fail-closed）
- *   full     → 不彈窗，直接放行
- * 三段共用：路徑 canonicalize 後不在工作區 → 一律 block。
+ * 四段權限由 gate.json 決定（GUI 每次 tool_call 前寫入）：
+ *   readonly     → 只准唯讀工具
+ *   confirm      → 寫入／危險 bash 要使用者確認（30 秒沒回自動拒絕，fail-closed）
+ *   full         → 不彈窗，直接放行（但路徑仍限在工作區內）
+ *   unrestricted → 完全不管，跟 pi 自己的預設一樣（連路徑都不限制）
+ * 前三段共用：路徑 canonicalize 後不在工作區 → 一律 block。
  *
  * 環境變數：
  *   PI_DESKTOP_WORKSPACE  工作區絕對路徑
- *   PI_DESKTOP_GATE_FILE  gate.json 路徑（內容：{ "tier": "readonly"|"confirm"|"full" }）
+ *   PI_DESKTOP_GATE_FILE  gate.json 路徑（內容：{ "tier": "readonly"|"confirm"|"full"|"unrestricted" }）
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 
-type Tier = "readonly" | "confirm" | "full";
+type Tier = "readonly" | "confirm" | "full" | "unrestricted";
 
 const WORKSPACE = process.env.PI_DESKTOP_WORKSPACE ?? "";
 const GATE_FILE = process.env.PI_DESKTOP_GATE_FILE ?? "";
@@ -67,7 +68,10 @@ function readTier(): Tier {
     const stat = statSync(GATE_FILE);
     if (cachedTier && cachedTier.mtimeMs === stat.mtimeMs) return cachedTier.tier;
     const raw = JSON.parse(readFileSync(GATE_FILE, "utf8")) as { tier?: string };
-    const tier = raw.tier === "readonly" || raw.tier === "full" ? raw.tier : "confirm";
+    const tier =
+      raw.tier === "readonly" || raw.tier === "full" || raw.tier === "unrestricted"
+        ? raw.tier
+        : "confirm";
     cachedTier = { tier, mtimeMs: stat.mtimeMs };
     return tier;
   } catch {
@@ -126,7 +130,10 @@ export default function (pi: ExtensionAPI) {
     const tier = readTier();
     const input = event.input;
 
-    // 1) 路徑閘門：三段都套用
+    // 0) 完全權限：跟 pi 自己的預設一樣，連工作區閘門都不套
+    if (tier === "unrestricted") return;
+
+    // 1) 路徑閘門：其他三段都套用
     if (PATH_TOOLS.has(tool)) {
       const target = extractPath(input);
       if (target && !insideWorkspace(target)) {
@@ -150,7 +157,7 @@ export default function (pi: ExtensionAPI) {
       return;
     }
 
-    // 3) 完全權限：只受路徑閘門限制
+    // 3) 不彈窗：只受上面的路徑閘門限制
     if (tier === "full") return;
 
     // 4) confirm：只有危險動作才問

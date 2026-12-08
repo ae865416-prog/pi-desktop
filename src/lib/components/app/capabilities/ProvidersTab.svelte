@@ -5,15 +5,17 @@
    * 存檔流程是「先測連線拉 `/models`，確認 id 對得上才存」—— pi 對模型 id 很挑，
    * 打錯一個字只會在真正對話時噴 404，當場看不到。
    */
-  import { capabilities, API_KINDS, type ProviderInfo } from "$lib/capabilities.svelte.js";
+  import { capabilities, API_KINDS, type ProviderInfo, type ProviderModel } from "$lib/capabilities.svelte.js";
   import { toasts } from "$lib/toast.svelte.js";
   import { Button } from "$lib/components/ui/button/index.js";
+  import ModelAdvanced from "$lib/components/app/capabilities/ModelAdvanced.svelte";
   import Plus from "@lucide/svelte/icons/plus";
   import Trash2 from "@lucide/svelte/icons/trash-2";
   import Pencil from "@lucide/svelte/icons/pencil";
   import Loader from "@lucide/svelte/icons/loader-circle";
   import Plug from "@lucide/svelte/icons/plug";
   import Check from "@lucide/svelte/icons/check";
+  import SlidersHorizontal from "@lucide/svelte/icons/sliders-horizontal";
 
   let { workspace }: { workspace: string | null } = $props();
 
@@ -27,6 +29,25 @@
   let probing = $state(false);
   let probed = $state<string[]>([]);
   let saving = $state(false);
+  /** 目前展開進階設定的模型（同一個再點一下收起來） */
+  let advanced = $state<{ provider: string; model: ProviderModel } | null>(null);
+
+  function editAdvanced(providerName: string, model: ProviderModel): void {
+    advanced =
+      advanced && advanced.provider === providerName && advanced.model.id === model.id
+        ? null
+        : { provider: providerName, model };
+  }
+
+  /** 模型 chip 上的小摘要（有設才顯示，沒設就不占位） */
+  function modelHint(model: ProviderModel): string {
+    const parts: string[] = [];
+    if (model.contextWindow) parts.push(`${Math.round(model.contextWindow / 1024)}K`);
+    if (model.vision) parts.push("vision");
+    const temperature = model.sampling?.temperature;
+    if (typeof temperature === "number") parts.push(`T${temperature}`);
+    return parts.join(" · ");
+  }
 
   const formOpen = $derived(creating || editing !== null);
 
@@ -286,9 +307,21 @@
             </div>
             <div class="mt-0.5 flex flex-wrap gap-1">
               {#each provider.models.slice(0, 6) as model (model.id)}
-                <span class="rounded bg-muted/60 px-1 font-mono text-[9px] text-muted-foreground">
+                <button
+                  type="button"
+                  class="flex items-center gap-1 rounded bg-muted/60 px-1 font-mono text-[9px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground {advanced &&
+                  advanced.provider === provider.name &&
+                  advanced.model.id === model.id
+                    ? 'ring-1 ring-ring'
+                    : ''}"
+                  title="點一下改進階設定（上下文／思考強度／sampling）"
+                  onclick={() => editAdvanced(provider.name, model)}
+                >
                   {model.id}
-                </span>
+                  {#if modelHint(model)}
+                    <span class="opacity-70">· {modelHint(model)}</span>
+                  {/if}
+                </button>
               {/each}
               {#if provider.models.length > 6}
                 <span class="text-[9px] text-muted-foreground">
@@ -296,7 +329,22 @@
                 </span>
               {/if}
             </div>
+
+            {#if advanced && advanced.provider === provider.name}
+              <div class="mt-2">
+                <ModelAdvanced
+                  provider={provider.name}
+                  model={advanced.model}
+                  api={provider.api}
+                  {workspace}
+                  onclose={() => (advanced = null)}
+                />
+              </div>
+            {/if}
           </div>
+          <Button size="icon-xs" variant="ghost" title="進階設定" onclick={() => editAdvanced(provider.name, provider.models[0])}>
+            <SlidersHorizontal class="size-3" />
+          </Button>
           <Button size="icon-xs" variant="ghost" title="編輯" onclick={() => startEdit(provider)}>
             <Pencil class="size-3" />
           </Button>

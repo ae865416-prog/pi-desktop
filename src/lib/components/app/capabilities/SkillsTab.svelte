@@ -112,6 +112,13 @@
                     >
                       只能手動
                     </span>
+                  {:else}
+                    <span
+                      class="rounded bg-emerald-500/15 px-1 text-[9px] text-emerald-600 dark:text-emerald-400"
+                      title="會寫進系統提示詞，模型可以自己決定要不要叫這個技能"
+                    >
+                      agent 用
+                    </span>
                   {/if}
                 </div>
                 {#if skill.description}

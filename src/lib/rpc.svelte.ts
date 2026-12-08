@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { settings, type ModelRef } from "$lib/settings.svelte.js";
+import { DEFAULT_TIER, rememberTier, tierFor, tierKey, type Tier } from "$lib/tiers.js";
 import { cleanWorkspacePath } from "$lib/utils.js";
 
 /** pi 的 RPC 記錄（docs/rpc.md）：response / session 事件 / extension_ui_request */
@@ -80,8 +81,8 @@ export type PiSession = {
 
 export type RpcStartInfo = { pid: number; bin: string; cwd: string; tier: Tier };
 
-/** 權限三段（ADR-0003） */
-export type Tier = "readonly" | "confirm" | "full";
+/** 權限四段（ADR-0003）；真實住在 `tiers.ts`，這裡只是讓舊的 import 不用改 */
+export type { Tier } from "$lib/tiers.js";
 
 /** 模型資訊，取 `get_available_models`／`get_state` 回傳的 model 物件。 */
 export type ModelInfo = {
@@ -121,6 +122,12 @@ function toLevelMap(raw: unknown): Record<string, string | null> | undefined {
 
 /** pi-ai 的完整級距順序（`dist/models.js` 的 `EXTENDED_THINKING_LEVELS`） */
 const THINKING_LEVEL_ORDER = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/**
+ * pi 啟動／掃描時噴到 stderr 的無害噪音（左欄不顯示，不然永遠卡在那）。
+ * 「no models match …」每個 provider 掃不到模型就一次，屬正常。
+ */
+const STDERR_NOISE = [/no models match/i, /No models found/i, /^\s*$/];
 
 /**
  * 完全比照 pi-ai `getSupportedThinkingLevels(model)` 的規則算可用級距：
@@ -271,8 +278,11 @@ class RpcStore {
   lastRunMs = $state<number | null>(null);
   error = $state<string | null>(null);
   stderr = $state<string[]>([]);
+  /** 最後一次真的 stderr 的時間（ms）：左欄據此 3 秒後自動收掉 */
+  stderrAt = $state(0);
   statusText = $state<string | null>(null);
-  tier = $state<Tier>("full");
+  /** 目前這一段：開場先讀「這個會話上次選的」，沒記錄就 `DEFAULT_TIER`（完全權限） */
+  tier = $state<Tier>(tierFor(null));
   pending = $state<PendingUi | null>(null);
 
   #unlisten: UnlistenFn[] = [];
@@ -420,11 +430,20 @@ class RpcStore {
     return { conversation: Math.max(total - fixed, 0), system, tools, total };
   }
 
-  /** 綁定工作區並開一個新的 pi 會話（會先收掉舊的）。`session` 給路徑就是接續舊會話。 */
-  async start(cwd: string, tier: Tier = this.tier, session?: string): Promise<void> {
+  /**
+   * 綁定工作區並開一個新的 pi 會話（會先收掉舊的）。`session` 給路徑就是接續舊會話。
+   *
+   * `tier` 不給就自己決定：接舊會話沿用該會話記住的選擇，開新會話用 `DEFAULT_TIER`
+   * （完全權限）。這裡一定要明白決定，不能頼給 `$state` 預設值 —— `rpc_start` 拿什麼
+   * 就寫什麼進 `gate.json`，頼預設值等於每次 reload 都蓋掉使用者選的。
+   */
+  async start(cwd: string, tier?: Tier, session?: string): Promise<void> {
     // 進來先收乾淨：pi 自己建的 session 資料夾用的是 `D:\\a\\b` 這種單分隔符寫法，
     // 帶 `D:\\\\a\\\\b` 去問清單就永遠是空的（症狀：畫面說「這個路徑還沒有 pi 會話」）。
     const workspace = cleanWorkspacePath(cwd) || cwd;
+    // 接舊會話：key 一定要跟 `rememberTier` 同一套（`tierKey`），不然記住的永遠對不上
+    const sessionKey = session ? tierKey(session, workspace) : null;
+    const wanted = tier ?? (sessionKey ? tierFor(sessionKey) : DEFAULT_TIER);
     await this.stop();
     this.#reset();
     // 先掛 listener 再啟動，否則會漏掉開頭的事件
@@ -432,7 +451,7 @@ class RpcStore {
     try {
       const info = await invoke<RpcStartInfo>("rpc_start", {
         cwd: workspace,
-        tier,
+        tier: wanted,
         session: session ?? null,
       });
       this.running = true;
@@ -444,6 +463,11 @@ class RpcStore {
       this.tier = info.tier;
       this.sessionPath = session ?? null;
       await this.request("get_state");
+      // 這時 sessionFile 才真的有了：把實際套用的那一段記在「這個會話」名下
+      const appliedKey = tierKey(this.sessionFile ?? this.sessionPath, this.cwd);
+      rememberTier(appliedKey, info.tier);
+      // 傳進來的路徑寫法可能跟 pi 回報的不一樣，兩把 key 都寫，下次才接得回來
+      if (sessionKey && sessionKey !== appliedKey) rememberTier(sessionKey, info.tier);
       // 接續舊會話時 pi 不會重播歷史，要自己把訊息抓回來
       await this.request("get_messages");
       await this.request("get_available_models");
@@ -534,7 +558,7 @@ class RpcStore {
     // 只有「正在跑的就是這個資料夾」才重開；不然等下一次 start（那時 Rust 自己會讀答案）
     if (this.running && this.cwd === cwd) {
       const keep = this.sessionFile ?? this.sessionPath ?? undefined;
-      await this.start(cwd, this.tier, keep);
+      await this.start(cwd, undefined, keep);
     }
   }
 
@@ -542,7 +566,7 @@ class RpcStore {
   async openSession(path: string): Promise<void> {
     const cwd = this.cwd ?? settings.workspace;
     if (!cwd) return;
-    await this.start(cwd, this.tier, path);
+    await this.start(cwd, undefined, path);
     await this.loadSessions();
   }
 
@@ -576,7 +600,7 @@ class RpcStore {
     if (!cwd) return;
     const active = this.sessionFile === session.path || this.sessionPath === session.path;
     if (active && this.running) {
-      await this.start(cwd, this.tier);
+      await this.start(cwd);
     } else if (active) {
       this.sessionPath = null;
       this.sessionFile = null;
@@ -597,7 +621,7 @@ class RpcStore {
     const isActive = (session: PiSession): boolean =>
       this.sessionFile === session.path || this.sessionPath === session.path;
     if (targets.some(isActive)) {
-      if (this.running) await this.start(cwd, this.tier);
+      if (this.running) await this.start(cwd);
       else {
         this.sessionPath = null;
         this.sessionFile = null;
@@ -627,6 +651,7 @@ class RpcStore {
     const cwd = this.cwd ?? settings.workspace;
     if (!cwd) return;
     const keep = this.sessionFile ?? this.sessionPath ?? undefined;
+    // reload 要把「現在這一段」帶回去，沒 session 檔（剛開還沒跑過）就靠這顆
     await this.start(cwd, this.tier, keep);
   }
 
@@ -636,6 +661,7 @@ class RpcStore {
     this.tier = tier;
     try {
       await invoke("rpc_set_tier", { tier });
+      rememberTier(tierKey(this.sessionFile ?? this.sessionPath, this.cwd), tier);
     } catch (e) {
       this.tier = previous;
       this.error = e instanceof Error ? e.message : String(e);
@@ -899,7 +925,9 @@ class RpcStore {
     );
     this.#unlisten.push(
       await listen<string>("rpc://stderr", (event) => {
+        if (STDERR_NOISE.some((pattern) => pattern.test(event.payload))) return;
         this.stderr = [...this.stderr.slice(-49), event.payload];
+        this.stderrAt = Date.now();
       }),
     );
     this.#unlisten.push(

@@ -35,6 +35,25 @@
   import { viewport } from "$lib/viewport.svelte.js";
 
   const workspace = $derived(settings.workspace);
+
+  /**
+   * pi stderr 警告：只顯示 3 秒就自己收掉（不然「no models match」那種啟動噪音
+   * 會一直卡在左欄）。又噴新錯时 stderrAt 會變，自動再顯示 3 秒。
+   */
+  let stderrShown = $state(false);
+  let stderrTimer: ReturnType<typeof setTimeout> | null = null;
+  $effect(() => {
+    void rpc.stderrAt;
+    if (rpc.stderr.length === 0) {
+      stderrShown = false;
+      return;
+    }
+    stderrShown = true;
+    stderrTimer = setTimeout(() => (stderrShown = false), 3000);
+    return () => {
+      if (stderrTimer) clearTimeout(stderrTimer);
+    };
+  });
   /** 左欄外框：拖曳時拿它的左邊界算寬度（靠左 0 起算，但不要假設） */
   let asideEl = $state<HTMLElement | null>(null);
 
@@ -714,10 +733,10 @@
       </div>
     {/if}
 
-    {#if rpc.stderr.length}
+    {#if rpc.stderr.length && stderrShown}
       <div class="rounded-lg border border-destructive/40 p-2 text-xs text-destructive">
         <div class="font-medium">pi stderr</div>
-        {#each rpc.stderr.slice(-5) as line}
+        {#each rpc.stderr.slice(-3) as line}
           <div class="truncate" title={line}>{line}</div>
         {/each}
       </div>

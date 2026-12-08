@@ -18,8 +18,26 @@ export type ProviderModel = {
   id: string;
   name: string;
   contextWindow?: number | null;
+  maxTokens?: number | null;
   reasoning?: boolean | null;
+  /** `input` 裡有 image ＝視覺模型 */
+  vision: boolean;
+  /** 已開放的思考等級（off／minimal／low／medium／high／xhigh／max） */
+  thinkingLevels: string[];
+  /** `samplingParams` 裡我們管的那幾顆 */
+  sampling: Record<string, number>;
 };
+
+/** pi 的思考等級（`docs/models.md`：thinkingLevelMap 的鍵） */
+export const THINKING_LEVELS = [
+  { value: "off", label: "off（不思考）" },
+  { value: "minimal", label: "minimal" },
+  { value: "low", label: "low" },
+  { value: "medium", label: "medium" },
+  { value: "high", label: "high" },
+  { value: "xhigh", label: "xhigh" },
+  { value: "max", label: "max" },
+] as const;
 
 export type ProviderInfo = {
   name: string;
@@ -44,9 +62,27 @@ export type SkillInfo = {
 export type ExtensionInfo = {
   id: string;
   label: string;
-  scope: "builtin" | "user" | "project";
+  scope: "builtin" | "user" | "project" | "package";
   enabled: boolean;
   removable: boolean;
+  /** 套件擴展才有：來源（`npm:context-mode`） */
+  packageSource?: string | null;
+  /** 粗分類：`builtin`／`extension`（hook、工具、context）／`tui`（只影響 TUI 畫面）／`package` */
+  kind: "builtin" | "extension" | "tui" | "package";
+};
+
+/** Agent 工具（`settings.json` 的 `defaultTools`）：pi 內建＋擴展註冊的 */
+export type ToolInfo = {
+  name: string;
+  label: string;
+  description: string;
+  /** `builtin` ＝pi 出廠的四支（＋幾支選配）；`extension` ＝擴展註冊的 */
+  kind: "builtin" | "extension";
+  enabled: boolean;
+  /** pi 沒被 `defaultTools` 改過時的狀態（UI 拿它標預設） */
+  defaultEnabled: boolean;
+  /** 擴展工具才有：來自哪個套件／目錄 */
+  source?: string | null;
 };
 
 export type McpServerInfo = {
@@ -79,6 +115,22 @@ export type ProviderInput = {
   originalName?: string | null;
 };
 
+export type ModelConfigInput = {
+  provider: string;
+  id: string;
+  contextWindow: number | null;
+  maxTokens: number | null;
+  reasoning: boolean;
+  vision: boolean;
+  thinkingLevels: string[];
+  temperature: number | null;
+  topP: number | null;
+  topK: number | null;
+  minP: number | null;
+  presencePenalty: number | null;
+  repetitionPenalty: number | null;
+};
+
 export type McpServerInput = {
   name: string;
   transport: "stdio" | "http";
@@ -104,6 +156,8 @@ class CapabilitiesStore {
   skills = $state<SkillInfo[]>([]);
   extensions = $state<ExtensionInfo[]>([]);
   mcpServers = $state<McpServerInfo[]>([]);
+  /** Agent 工具開關（`settings.json` 的 `defaultTools`） */
+  tools = $state<ToolInfo[]>([]);
   paths = $state<CapPaths | null>(null);
   loading = $state(false);
   error = $state<string | null>(null);
@@ -115,9 +169,11 @@ class CapabilitiesStore {
   /** 設定中心開著沒（`⚙️ 設定`／`🧩 能力`／模型捷徑都叫得動，所以放 store 不放元件 props） */
   centerOpen = $state(false);
   /** 設定中心目前停在那一頁 */
-  centerTab = $state<"providers" | "skills" | "mcp" | "extensions">("providers");
+  centerTab = $state<"providers" | "skills" | "mcp" | "extensions" | "tools">("providers");
 
-  openCenter(tab: "providers" | "skills" | "mcp" | "extensions" = "providers"): void {
+  openCenter(
+    tab: "providers" | "skills" | "mcp" | "extensions" | "tools" = "providers",
+  ): void {
     this.centerTab = tab;
     this.centerOpen = true;
   }
@@ -139,6 +195,10 @@ class CapabilitiesStore {
     return this.mcpServers.filter((server) => server.enabled && !server.hidden).length;
   }
 
+  get enabledTools(): number {
+    return this.tools.filter((tool) => tool.enabled).length;
+  }
+
   async load(workspace: string | null, quiet = false): Promise<void> {
     if (!quiet) this.loading = true;
     this.error = null;
@@ -148,12 +208,14 @@ class CapabilitiesStore {
         skills: SkillInfo[];
         extensions: ExtensionInfo[];
         mcpServers: McpServerInfo[];
+        tools: ToolInfo[];
         paths: CapPaths;
       }>("read_capabilities", { workspace: workspace ?? null });
       this.providers = data.providers;
       this.skills = data.skills;
       this.extensions = data.extensions;
       this.mcpServers = data.mcpServers;
+      this.tools = data.tools ?? [];
       this.paths = data.paths;
       this.loaded = true;
     } catch (e) {
@@ -199,6 +261,22 @@ class CapabilitiesStore {
       this.#fail(e);
     }
     await this.refresh(workspace);
+  }
+
+  /** 切換 Agent 工具：後端重算整份 `defaultTools`（增量形式），回傳新清單 */
+  async setToolEnabled(name: string, enabled: boolean): Promise<void> {
+    this.tools = this.tools.map((tool) => (tool.name === name ? { ...tool, enabled } : tool));
+    try {
+      const tools = await invoke<ToolInfo[]>("set_tool_enabled", { name, enabled });
+      this.tools = tools;
+      // 工具開關是「下次開 pi 才生效」—— 跟技能／擴展同一種誠實標示
+      this.restartPending = true;
+    } catch (e) {
+      this.tools = this.tools.map((tool) =>
+        tool.name === name ? { ...tool, enabled: !enabled } : tool,
+      );
+      this.#fail(e);
+    }
   }
 
   async setMcpEnabled(name: string, enabled: boolean, workspace: string | null): Promise<void> {
@@ -248,6 +326,13 @@ class CapabilitiesStore {
     await invoke("save_provider", { input });
     await this.refresh(workspace);
     toasts.show(`已存供應商「${input.name}」`);
+  }
+
+  /** 模型進階設定（上下文、思考等級、sampling 參數）—— 只寫 models.json 那個模型的欄位 */
+  async saveModelConfig(input: ModelConfigInput, workspace: string | null): Promise<void> {
+    await invoke("save_model_config", { input });
+    await this.refresh(workspace);
+    toasts.show(`已存「${input.id}」的進階設定`);
   }
 
   async deleteProvider(name: string, workspace: string | null): Promise<void> {

@@ -38,7 +38,7 @@ fn home_dir() -> PathBuf {
 }
 
 /// pi 的 agent 目錄：`PI_CODING_AGENT_DIR` 優先（跟 pi 自己同一條規則）
-fn agent_dir() -> PathBuf {
+pub(crate) fn agent_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("PI_CODING_AGENT_DIR") {
         if !dir.is_empty() {
             return PathBuf::from(dir);
@@ -51,7 +51,7 @@ fn models_path() -> PathBuf {
     agent_dir().join("models.json")
 }
 
-fn settings_path() -> PathBuf {
+pub(crate) fn settings_path() -> PathBuf {
     agent_dir().join("settings.json")
 }
 
@@ -59,7 +59,7 @@ fn mcp_path() -> PathBuf {
     agent_dir().join("mcp.json")
 }
 
-fn read_json(path: &Path) -> Result<Value, String> {
+pub(crate) fn read_json(path: &Path) -> Result<Value, String> {
     match fs::read_to_string(path) {
         Ok(text) => {
             if text.trim().is_empty() {
@@ -74,7 +74,7 @@ fn read_json(path: &Path) -> Result<Value, String> {
 }
 
 /// 先寫暫存檔再改名：寫到一半當掉也不會留下半截 JSON（pi 下一次啟動就會壞掉）
-fn write_json(path: &Path, value: &Value) -> Result<(), String> {
+pub(crate) fn write_json(path: &Path, value: &Value) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("建不了 {}：{e}", parent.display()))?;
     }
@@ -187,7 +187,68 @@ pub struct ProviderModel {
     pub id: String,
     pub name: String,
     pub context_window: Option<u64>,
+    pub max_tokens: Option<u64>,
     pub reasoning: Option<bool>,
+    /// `input` 裡有 `image` ＝可以丢圖（視覺模型）
+    pub vision: bool,
+    /// 已開放的思考等級（`off`／`minimal`／`low`／`medium`／`high`／`xhigh`／`max`）
+    pub thinking_levels: Vec<String>,
+    /// `samplingParams` 裡我們管的那幾顆（temperature、top_p、top_k…）
+    pub sampling: BTreeMap<String, f64>,
+}
+
+/// pi 的思考等級（`docs/models.md`：thinkingLevelMap 的鍵）
+const THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+/// 這些等級預設就有（省略＝用 provider 預設值），`xhigh`／`max` 要明確給字串才會出現
+const THINKING_LEVELS_DEFAULT: [&str; 5] = ["off", "minimal", "low", "medium", "high"];
+/// UI 可以調的 sampling 參數（`samplingParams` 是 free-form，只列常見這幾顆）
+const SAMPLING_KEYS: [&str; 6] = [
+    "temperature",
+    "top_p",
+    "top_k",
+    "min_p",
+    "presence_penalty",
+    "repetition_penalty",
+];
+
+fn read_thinking_levels(model: &Value) -> Vec<String> {
+    let map = model.get("thinkingLevelMap").and_then(Value::as_object);
+    THINKING_LEVELS
+        .iter()
+        .filter(|level| {
+            let entry = map.and_then(|map| map.get(**level));
+            if THINKING_LEVELS_DEFAULT.contains(level) {
+                // 預設等級：明確寫 null 才是關掉
+                !matches!(entry, Some(Value::Null))
+            } else {
+                // xhigh／max：要看到字串才算開放
+                matches!(entry, Some(Value::String(_)))
+            }
+        })
+        .map(|level| level.to_string())
+        .collect()
+}
+
+fn read_sampling(model: &Value) -> BTreeMap<String, f64> {
+    let mut out = BTreeMap::new();
+    let Some(params) = model.get("samplingParams").and_then(Value::as_object) else {
+        return out;
+    };
+    for key in SAMPLING_KEYS {
+        if let Some(value) = params.get(key).and_then(Value::as_f64) {
+            out.insert(key.to_string(), value);
+        }
+    }
+    out
+}
+
+/// 整數就存整數：`top_k: 40.0` 有些推理伺服器會踢
+fn num_value(value: f64) -> Value {
+    if value.fract() == 0.0 && value.abs() < 9.0e15 {
+        json!(value as i64)
+    } else {
+        json!(value)
+    }
 }
 
 #[derive(Deserialize)]
@@ -251,7 +312,15 @@ fn read_providers(value: &Value) -> Vec<ProviderInfo> {
                             id,
                             name,
                             context_window: model.get("contextWindow").and_then(Value::as_u64),
+                            max_tokens: model.get("maxTokens").and_then(Value::as_u64),
                             reasoning: model.get("reasoning").and_then(Value::as_bool),
+                            vision: model
+                                .get("input")
+                                .and_then(Value::as_array)
+                                .map(|list| list.iter().any(|v| v.as_str() == Some("image")))
+                                .unwrap_or(false),
+                            thinking_levels: read_thinking_levels(model),
+                            sampling: read_sampling(model),
                         })
                     })
                     .collect()
@@ -373,6 +442,158 @@ pub fn delete_provider(name: String) -> Result<(), String> {
         return Err(format!("models.json 裡沒有「{name}」這個供應商"));
     }
     write_json(&path, &root)
+}
+
+#[derive(Deserialize, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelConfigInput {
+    pub provider: String,
+    pub id: String,
+    pub context_window: Option<u64>,
+    pub max_tokens: Option<u64>,
+    pub reasoning: bool,
+    pub vision: bool,
+    /// 要開放的思考等級（預設五級一律可關，`xhigh`／`max` 要明確開）
+    pub thinking_levels: Vec<String>,
+    pub temperature: Option<f64>,
+    pub top_p: Option<f64>,
+    pub top_k: Option<f64>,
+    pub min_p: Option<f64>,
+    pub presence_penalty: Option<f64>,
+    pub repetition_penalty: Option<f64>,
+}
+
+/// 模型進階設定：只動 `models.json` 裡那一個模型的欄位，其餘（cost／compat／headers…）原檬不動。
+///
+/// 寫入位置全是 pi 官方欄位：`contextWindow`、`maxTokens`、`reasoning`、`input`、
+/// `thinkingLevelMap`、`samplingParams`（見 `docs/models.md`）。
+#[tauri::command]
+pub fn save_model_config(input: ModelConfigInput) -> Result<(), String> {
+    let provider = input.provider.trim().to_string();
+    let id = input.id.trim().to_string();
+    if provider.is_empty() || id.is_empty() {
+        return Err("供應商與模型 id 都不能空白".into());
+    }
+    let path = models_path();
+    let mut root = read_json(&path)?;
+    let providers = root
+        .get_mut("providers")
+        .and_then(Value::as_object_mut)
+        .ok_or("models.json 裡沒有 providers 物件")?;
+    let entry = providers
+        .get_mut(&provider)
+        .ok_or_else(|| format!("models.json 裡沒有「{provider}」這個供應商"))?;
+    let obj = entry.as_object_mut().ok_or("provider 不是物件")?;
+    let list = obj
+        .entry("models")
+        .or_insert_with(|| Value::Array(Vec::new()))
+        .as_array_mut()
+        .ok_or("provider 的 models 不是陣列")?;
+
+    let index = list
+        .iter()
+        .position(|model| match model {
+            Value::String(existing) => existing == &id,
+            Value::Object(map) => map.get("id").and_then(Value::as_str) == Some(id.as_str()),
+            _ => false,
+        })
+        .ok_or_else(|| format!("「{provider}」沒有模型「{id}」"))?;
+    // 字串形式（`"id"`）先升成物件，不然沒地方放欄位
+    if list[index].is_string() {
+        list[index] = json!({ "id": id.clone(), "name": id.clone() });
+    }
+    let model = list[index].as_object_mut().ok_or("模型定義不是物件")?;
+
+    apply_model_config(model, &input);
+    write_json(&path, &root)
+}
+
+/// 把進階設定套到單一模型物件上（`save_model_config` 與測試共用）。
+///
+/// 只碰 `contextWindow`／`maxTokens`／`reasoning`／`input`／`thinkingLevelMap`／
+/// `samplingParams` 這幾個鍵，其餘原樣保留。
+fn apply_model_config(model: &mut Map<String, Value>, input: &ModelConfigInput) {
+    match input.context_window {
+        Some(tokens) if tokens > 0 => {
+            model.insert("contextWindow".into(), json!(tokens));
+        }
+        _ => {
+            model.remove("contextWindow");
+        }
+    }
+    match input.max_tokens {
+        Some(tokens) if tokens > 0 => {
+            model.insert("maxTokens".into(), json!(tokens));
+        }
+        _ => {
+            model.remove("maxTokens");
+        }
+    }
+    if input.reasoning {
+        model.insert("reasoning".into(), Value::Bool(true));
+    } else {
+        // 預設就是 false，不寫反而乾淨（也讓 pi 用 provider 預設值）
+        model.remove("reasoning");
+    }
+    if input.vision {
+        model.insert("input".into(), json!(["text", "image"]));
+    } else {
+        model.remove("input");
+    }
+
+    // thinkingLevelMap：預設五級「不寫＝開放」，關掉就是 null；xhigh／max 要字串才會出現
+    let wanted: Vec<&str> = input.thinking_levels.iter().map(String::as_str).collect();
+    let mut map = Map::new();
+    for level in THINKING_LEVELS_DEFAULT {
+        // `off` 是最低檔，關不掉（關了等於沒有不思考這一檔）
+        if level != "off" && !wanted.contains(&level) {
+            map.insert(level.to_string(), Value::Null);
+        }
+    }
+    for level in ["xhigh", "max"] {
+        map.insert(
+            level.to_string(),
+            if wanted.contains(&level) {
+                Value::String(level.to_string())
+            } else {
+                Value::Null
+            },
+        );
+    }
+    if map.values().all(Value::is_null) {
+        model.remove("thinkingLevelMap");
+    } else {
+        model.insert("thinkingLevelMap".into(), Value::Object(map));
+    }
+
+    // samplingParams：free-form，只覆寫我們管的這六顆，其他（如 seed）留著
+    let mut params = model
+        .get("samplingParams")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    for (key, value) in [
+        ("temperature", input.temperature),
+        ("top_p", input.top_p),
+        ("top_k", input.top_k),
+        ("min_p", input.min_p),
+        ("presence_penalty", input.presence_penalty),
+        ("repetition_penalty", input.repetition_penalty),
+    ] {
+        match value {
+            Some(value) => {
+                params.insert(key.to_string(), num_value(value));
+            }
+            None => {
+                params.remove(key);
+            }
+        }
+    }
+    if params.is_empty() {
+        model.remove("samplingParams");
+    } else {
+        model.insert("samplingParams".into(), Value::Object(params));
+    }
 }
 
 /// 測連線：打 `<baseUrl>/models`，回模型 id 清單。金鑰用呼叫端給的（還沒存的也能先試）；
@@ -647,11 +868,254 @@ pub fn set_skill_exposed(path: String, exposed: bool) -> Result<(), String> {
 pub struct ExtensionInfo {
     pub id: String,
     pub label: String,
-    /// `builtin`（pi 內建）／`user`／`project`
+    /// `builtin`（pi 內建）／`user`／`project`／`package`（npm 套件提供的）
     pub scope: String,
     pub enabled: bool,
     /// 能不能在 UI 刪掉（內建的只能停用）
     pub removable: bool,
+    /// 套件擴展才有：來源（`npm:context-mode`），UI 拿來分組
+    pub package_source: Option<String>,
+    /// 粗分類：`builtin`／`extension`（hook、工具、context 一起）／`tui`（只影響 TUI 畫面的）／`package`
+    pub kind: String,
+}
+
+/// 粗分「這個擴展在 GUI 裡有没有作用」：只 import TUI 的東西一律是 TUI 專用。
+/// hook、context 注入、工具註冊都是 agent 側，GUI 一樣跑得到。
+fn extension_kind(path: &Path) -> &'static str {
+    if !path.is_file() {
+        return "extension";
+    }
+    match fs::read_to_string(path) {
+        Ok(text) if text.contains("pi-tui") => "tui",
+        _ => "extension",
+    }
+}
+
+/// 簡單的 glob 匹配（pi 資源過濾只用到 `*` 與 `**`，不值得為它拉一顆 crate）
+///
+/// `*` 不跨 `/`，`**` 跨；大小寫照典型 glob 慣例（Windows 上 pi 本身也是照字面比）
+fn glob_match(pattern: &str, name: &str) -> bool {
+    fn walk(p: &[u8], n: &[u8]) -> bool {
+        if p.is_empty() {
+            return n.is_empty();
+        }
+        if p.len() >= 2 && p[0] == b'*' && p[1] == b'*' {
+            // `**` 吞掉任意（含 `/`），後面可接 `/`
+            let rest = if p.len() > 2 && p[2] == b'/' {
+                &p[3..]
+            } else {
+                &p[2..]
+            };
+            if walk(rest, n) {
+                return true;
+            }
+            return (0..n.len()).any(|i| walk(rest, &n[i + 1..]));
+        }
+        if p[0] == b'*' {
+            let rest = &p[1..];
+            if walk(rest, n) {
+                return true;
+            }
+            // `*` 不跨 `/`
+            for i in 0..n.len() {
+                if n[i] == b'/' {
+                    break;
+                }
+                if walk(rest, &n[i + 1..]) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if n.is_empty() || p[0] != n[0] {
+            return false;
+        }
+        walk(&p[1..], &n[1..])
+    }
+    walk(pattern.as_bytes(), name.as_bytes())
+}
+
+/// `npm:@scope/pkg@1.2.3` → `@scope/pkg`（版本不影響安裝路徑）
+fn npm_name(source: &str) -> Option<&str> {
+    let name = source.strip_prefix("npm:")?;
+    match name.rfind('@') {
+        Some(at) if at > 0 => Some(&name[..at]),
+        _ => Some(name),
+    }
+}
+
+/// 把 `packages` 的來源解析成實際目錄（只支援 npm 與相對路徑；git／URL 太難定位，放棄）
+pub(crate) fn package_root(source: &str, settings_dir: &Path) -> Option<PathBuf> {
+    let source = source.trim_start_matches(['+', '-']);
+    if let Some(name) = npm_name(source) {
+        let path = agent_dir().join("npm/node_modules").join(name);
+        return path.is_dir().then_some(path);
+    }
+    if source.contains("://") || source.starts_with("git:") {
+        return None;
+    }
+    let path = if Path::new(source).is_absolute() {
+        PathBuf::from(source)
+    } else {
+        settings_dir.join(source)
+    };
+    path.is_dir().then_some(path)
+}
+
+/// 套件提供的 extension 相對路徑（`pi.extensions` 沒寫就掃 `extensions/` 目錄）
+/// `npm:pi-subagents@0.90.0` → `pi-subagents`（版本不是名字，排在擴展清單裡沒人看得出來）。
+/// scoped 套件開頭那個 `@` 不能切；尾巴不像版本（含 `/` 或不是數字起頭）就不動。
+fn strip_npm_version(spec: &str) -> String {
+    if let Some(index) = spec.rfind('@') {
+        if index > 0 {
+            let tail = &spec[index + 1..];
+            let looks_version = !tail.is_empty()
+                && !tail.contains('/')
+                && tail
+                    .starts_with(|c: char| c.is_ascii_digit() || c == 'v' || c == '^' || c == '~');
+            if looks_version {
+                return spec[..index].to_string();
+            }
+        }
+    }
+    spec.to_string()
+}
+
+pub(crate) fn package_extensions(root: &Path) -> Vec<String> {
+    let manifest = read_json(&root.join("package.json")).ok();
+    let declared: Vec<String> = manifest
+        .as_ref()
+        .and_then(|value| value.get("pi"))
+        .and_then(|pi| pi.get("extensions"))
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(Value::as_str)
+                .map(|entry| entry.trim_start_matches("./").to_string())
+                .filter(|entry| !entry.contains('*'))
+                .collect()
+        })
+        .unwrap_or_default();
+    if !declared.is_empty() {
+        return declared;
+    }
+    // 沒 manifest：雨套掃 `extensions/*.ts|js`（pi 的套件發現規則）
+    let mut out = Vec::new();
+    if let Ok(listing) = fs::read_dir(root.join("extensions")) {
+        for entry in listing.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let ok = matches!(
+                path.extension().and_then(|e| e.to_str()),
+                Some("ts") | Some("js") | Some("mjs")
+            );
+            if ok {
+                out.push(format!(
+                    "extensions/{}",
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                ));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// 套件條目的 `extensions` 過濾清單決定這個檔載不載入
+fn package_entry_enabled(filters: Option<&Vec<String>>, rel: &str) -> bool {
+    let Some(filters) = filters else {
+        return true; // 省略＝manifest 全載入
+    };
+    if filters.is_empty() {
+        return false; // `[]` ＝一個都不載
+    }
+    // 只有排除條目（`-`／`!`）＝其餘照 manifest 全載入；有 include 才變成白名單
+    let has_include = filters
+        .iter()
+        .any(|entry| !entry.starts_with('-') && !entry.starts_with('!'));
+    let mut enabled = has_include;
+    for entry in filters {
+        if let Some(pattern) = entry.strip_prefix('!') {
+            if glob_match(pattern, rel) {
+                enabled = false;
+            }
+        } else if let Some(pattern) = entry.strip_prefix('+') {
+            if pattern == rel {
+                enabled = true;
+            }
+        } else if let Some(pattern) = entry.strip_prefix('-') {
+            if pattern == rel {
+                enabled = false;
+            }
+        } else if glob_match(entry, rel) {
+            enabled = true;
+        }
+    }
+    enabled
+}
+
+/// 開關套件提供的擴展：寫回該 package 條目的 `extensions` 過濾清單
+///
+/// pi 的語意（`docs/packages.md`）：省略＝全載入、`[]`＝不載、`-path` 精確排除、
+/// `+path` 精確加入、`!pattern` glob 排除。所以「關掉一顆」＝加一條 `-rel`，
+/// 「開回來」＝拿掉那條；清單空了就把鍵刪掉（回到全載入）。
+fn set_package_extension(
+    root: &mut Value,
+    source: &str,
+    rel: &str,
+    enabled: bool,
+) -> Result<(), String> {
+    let obj = root.as_object_mut().ok_or("settings.json 不是物件")?;
+    let packages = obj
+        .entry("packages")
+        .or_insert_with(|| Value::Array(Vec::new()))
+        .as_array_mut()
+        .ok_or("settings.json 的 packages 不是陣列")?;
+    let index = packages
+        .iter()
+        .position(|pkg| match pkg {
+            Value::String(entry) => entry.trim_start_matches(['+', '-']) == source,
+            Value::Object(map) => map.get("source").and_then(Value::as_str) == Some(source),
+            _ => false,
+        })
+        .ok_or_else(|| format!("settings.json 的 packages 裡找不到「{source}」"))?;
+    // 字串形式（`"npm:xxx"`）先升成物件，不然沒地方放過濾清單
+    if packages[index].is_string() {
+        let original = packages[index].as_str().unwrap_or_default().to_string();
+        packages[index] = json!({ "source": original });
+    }
+    let entry = packages[index]
+        .as_object_mut()
+        .ok_or("package 條目不是物件")?;
+    let mut filters: Vec<String> = entry
+        .get("extensions")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let exclude = format!("-{rel}");
+    let include = format!("+{rel}");
+    if enabled {
+        filters.retain(|entry| entry != &exclude);
+    } else if !filters.iter().any(|entry| entry == &exclude) {
+        filters.retain(|entry| entry != &include);
+        filters.push(exclude);
+    }
+    if filters.is_empty() {
+        entry.remove("extensions");
+    } else {
+        entry.insert(
+            "extensions".into(),
+            Value::Array(filters.into_iter().map(Value::String).collect()),
+        );
+    }
+    Ok(())
 }
 
 fn read_extensions(settings: &Value, workspace: Option<&Path>) -> Vec<ExtensionInfo> {
@@ -687,6 +1151,8 @@ fn read_extensions(settings: &Value, workspace: Option<&Path>) -> Vec<ExtensionI
             scope: "builtin".into(),
             enabled,
             removable: false,
+            package_source: None,
+            kind: "builtin".into(),
         });
     }
 
@@ -710,6 +1176,8 @@ fn read_extensions(settings: &Value, workspace: Option<&Path>) -> Vec<ExtensionI
             scope: "user".into(),
             enabled,
             removable: true,
+            package_source: None,
+            kind: extension_kind(&path).into(),
         });
     }
 
@@ -746,6 +1214,64 @@ fn read_extensions(settings: &Value, workspace: Option<&Path>) -> Vec<ExtensionI
                     scope: "project".into(),
                     enabled,
                     removable: true,
+                    package_source: None,
+                    kind: extension_kind(&path).into(),
+                });
+            }
+        }
+    }
+
+    // npm 套件提供的擴展（`packages` 條目）。hook 類、context-mode 這種都掛在這裡，
+    // 不在 `settings.extensions` 陣列裡 —— 不列出來的話 UI 根本看不到、也無從開關。
+    let settings_dir = settings_path()
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
+    if let Some(packages) = settings.get("packages").and_then(Value::as_array) {
+        for pkg in packages {
+            let (source, filters) = match pkg {
+                Value::String(source) => (source.clone(), None),
+                Value::Object(obj) => {
+                    let Some(source) = obj.get("source").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let filters = obj.get("extensions").and_then(Value::as_array).map(|list| {
+                        list.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect::<Vec<_>>()
+                    });
+                    (source.to_string(), filters)
+                }
+                _ => continue,
+            };
+            let Some(root) = package_root(&source, &settings_dir) else {
+                continue;
+            };
+            // 名稱用套件名（`npm:@upstash/context7-pi` → `@upstash/context7-pi`），
+            // 不然整排都是 `index.ts`／`index.js`，看不出是哪一家的；一個套件有
+            // 多支擴展才附檔名區分。
+            let package_name = strip_npm_version(source.strip_prefix("npm:").unwrap_or(&source));
+            let rels = package_extensions(&root);
+            let multi = rels.len() > 1;
+            for rel in rels {
+                let file = Path::new(&rel)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| rel.clone());
+                let label = if multi {
+                    format!("{package_name} · {file}")
+                } else {
+                    package_name.clone()
+                };
+                out.push(ExtensionInfo {
+                    id: format!("package:{source}::{rel}"),
+                    label,
+                    scope: "package".into(),
+                    enabled: package_entry_enabled(filters.as_ref(), &rel),
+                    removable: false,
+                    package_source: Some(source.clone()),
+                    kind: "package".into(),
                 });
             }
         }
@@ -758,6 +1284,14 @@ fn read_extensions(settings: &Value, workspace: Option<&Path>) -> Vec<ExtensionI
 pub fn set_extension_enabled(id: String, enabled: bool) -> Result<(), String> {
     let file = settings_path();
     let mut root = read_json(&file)?;
+    // 套件擴展走 packages 的過濾清單，跟 `extensions` 陣列不同一條路
+    if let Some(rest) = id.strip_prefix("package:") {
+        let (source, rel) = rest
+            .split_once("::")
+            .ok_or("套件擴展的 id 格式不對（應該是 package:<source>::<路徑>）")?;
+        set_package_extension(&mut root, source, rel, enabled)?;
+        return write_json(&file, &root);
+    }
     let obj = root.as_object_mut().ok_or("settings.json 不是物件")?;
     let mut entries: Vec<String> = obj
         .get("extensions")
@@ -1037,6 +1571,8 @@ pub struct Capabilities {
     pub skills: Vec<SkillInfo>,
     pub extensions: Vec<ExtensionInfo>,
     pub mcp_servers: Vec<McpServerInfo>,
+    /// Agent 工具開關（settings.json 的 `defaultTools`）
+    pub tools: Vec<crate::tools::ToolInfo>,
     pub paths: CapPaths,
 }
 
@@ -1055,6 +1591,7 @@ pub fn read_capabilities(workspace: Option<String>) -> Result<Capabilities, Stri
         skills: read_skills(&settings, workspace_path.as_deref()),
         extensions: read_extensions(&settings, workspace_path.as_deref()),
         mcp_servers: read_mcp_servers(),
+        tools: crate::tools::read_for_capabilities(workspace_path.as_deref()),
         paths: CapPaths {
             models: models_path().to_string_lossy().to_string(),
             settings: settings_path().to_string_lossy().to_string(),
@@ -1152,6 +1689,125 @@ mod tests {
                 !server.command.is_empty() || !server.url.is_empty(),
                 "{} 既沒 command 也沒 url",
                 server.name
+            );
+        }
+    }
+
+    /// 進階設定：有值就寫、留空就刪；`thinkingLevelMap` 只有 xhigh／max 才寫字串
+    #[test]
+    fn apply_model_config_writes_and_clears() {
+        let mut model = Map::new();
+        model.insert("id".into(), json!("local-7b"));
+        model.insert("seed_note".into(), json!("keep me"));
+
+        let input = ModelConfigInput {
+            provider: "local".into(),
+            id: "local-7b".into(),
+            context_window: Some(131072),
+            max_tokens: Some(8192),
+            reasoning: true,
+            vision: true,
+            thinking_levels: vec!["off".into(), "low".into(), "medium".into(), "xhigh".into()],
+            temperature: Some(0.6),
+            top_p: Some(0.95),
+            top_k: Some(40.0),
+            min_p: Some(0.05),
+            presence_penalty: Some(0.1),
+            repetition_penalty: Some(1.05),
+        };
+        apply_model_config(&mut model, &input);
+
+        assert_eq!(model.get("contextWindow"), Some(&json!(131072)));
+        assert_eq!(model.get("maxTokens"), Some(&json!(8192)));
+        assert_eq!(model.get("reasoning"), Some(&json!(true)));
+        assert_eq!(model.get("input"), Some(&json!(["text", "image"])));
+        // 不相干的鍵不能被吃掉
+        assert_eq!(model.get("seed_note"), Some(&json!("keep me")));
+        assert_eq!(model.get("id"), Some(&json!("local-7b")));
+
+        let map = model
+            .get("thinkingLevelMap")
+            .and_then(Value::as_object)
+            .unwrap();
+        assert_eq!(map.get("xhigh"), Some(&json!("xhigh")));
+        assert_eq!(map.get("max"), Some(&Value::Null));
+        assert!(map.get("off").is_none(), "off 一律開放，不該寫 null");
+        assert_eq!(map.get("high"), Some(&Value::Null));
+
+        let params = model
+            .get("samplingParams")
+            .and_then(Value::as_object)
+            .unwrap();
+        assert_eq!(params.get("temperature"), Some(&json!(0.6)));
+        assert_eq!(params.get("top_k"), Some(&json!(40)));
+        assert_eq!(params.get("repetition_penalty"), Some(&json!(1.05)));
+
+        // 全部留空＝把那幾個鍵拿掉（回落 pi 預設）
+        let empty = ModelConfigInput {
+            provider: "local".into(),
+            id: "local-7b".into(),
+            ..Default::default()
+        };
+        apply_model_config(&mut model, &empty);
+        for key in [
+            "contextWindow",
+            "maxTokens",
+            "reasoning",
+            "input",
+            "thinkingLevelMap",
+            "samplingParams",
+        ] {
+            assert!(model.get(key).is_none(), "{key} 應該被移除");
+        }
+        assert_eq!(model.get("seed_note"), Some(&json!("keep me")));
+    }
+
+    /// 只改一顆 sampling 參數時，其他手動加的（例如 seed）要留著
+    #[test]
+    fn apply_model_config_keeps_foreign_sampling() {
+        let mut model = Map::new();
+        model.insert(
+            "samplingParams".into(),
+            json!({ "seed": 42, "temperature": 1.0 }),
+        );
+        let input = ModelConfigInput {
+            provider: "local".into(),
+            id: "local-7b".into(),
+            temperature: Some(0.2),
+            ..Default::default()
+        };
+        apply_model_config(&mut model, &input);
+        let params = model
+            .get("samplingParams")
+            .and_then(Value::as_object)
+            .unwrap();
+        assert_eq!(params.get("seed"), Some(&json!(42)));
+        assert_eq!(params.get("temperature"), Some(&json!(0.2)));
+    }
+
+    /// 套件擴展的名稱要用套件名（`@upstash/context7-pi`），不能整排都是 `index.ts`
+    #[test]
+    fn package_extensions_use_package_names() {
+        let Ok(caps) = read_capabilities(None) else {
+            return; // 讀不到設定檔就沒得驗
+        };
+        let packages: Vec<_> = caps
+            .extensions
+            .iter()
+            .filter(|ext| ext.scope == "package")
+            .collect();
+        if packages.is_empty() {
+            return; // 這台機器沒裝 npm 套件擴展
+        }
+        for ext in &packages {
+            eprintln!("LABEL[{}] = {}", ext.scope, ext.label);
+        }
+        for ext in packages {
+            assert!(
+                !ext.label.ends_with(".ts") && !ext.label.ends_with(".js"),
+                "{} 的名稱還是檔名：{}",
+                ext.id,
+                ext.label
             );
         }
     }
