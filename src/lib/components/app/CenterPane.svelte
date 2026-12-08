@@ -2,6 +2,7 @@
   import PanelLeft from "@lucide/svelte/icons/panel-left";
   import PanelRight from "@lucide/svelte/icons/panel-right";
   import Composer from "$lib/components/app/Composer.svelte";
+  import ImageLightbox from "$lib/components/app/ImageLightbox.svelte";
   import MessageList from "$lib/components/app/MessageList.svelte";
   import { rpc } from "$lib/rpc.svelte.js";
   import { settings } from "$lib/settings.svelte.js";
@@ -63,4 +64,6 @@
 
   <MessageList />
   <Composer />
+  <!-- 燈箱全螢幕，掛一顆就夠（輸入框預覽列與歷史訊息的縮圖共用同一個 store） -->
+  <ImageLightbox />
 </main>

@@ -403,6 +403,89 @@ pub fn workspace_paths_exist(workspace: String, paths: Vec<String>) -> Result<Ve
         .collect())
 }
 
+/// base64 解碼（貼圖用）。
+///
+/// 為什麼自己寫：Tauri 的 IPC 走 JSON，`Vec<u8>` 會變成一串十進位數字（4 倍膨脹），
+/// 貼一張 4K 截圖就卡住；而 `base64` crate 只是為了這 20 行，不值得多一顆相依。
+pub fn base64_decode(text: &str) -> Result<Vec<u8>, String> {
+    fn sextet(byte: u8) -> Option<u8> {
+        match byte {
+            b'A'..=b'Z' => Some(byte - b'A'),
+            b'a'..=b'z' => Some(byte - b'a' + 26),
+            b'0'..=b'9' => Some(byte - b'0' + 52),
+            b'+' | b'-' => Some(62),
+            b'/' | b'_' => Some(63),
+            _ => None,
+        }
+    }
+    let mut out = Vec::with_capacity(text.len() / 4 * 3 + 3);
+    let mut acc: u32 = 0;
+    let mut bits: u32 = 0;
+    for byte in text.trim().bytes() {
+        if byte == b'=' || byte.is_ascii_whitespace() {
+            continue;
+        }
+        let Some(value) = sextet(byte) else {
+            return Err("貼圖資料格式不對（base64 解析失敗）".into());
+        };
+        acc = (acc << 6) | u32::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Ok(out)
+}
+
+/// 剪貼簿貼圖落地：`<workspace>/tmp/<name>`（沒有工作區就退系統暫存資料夾）。
+///
+/// 回傳實際寫入的絕對路徑（`\` 分隔），前端直接插進草稿當 `@路徑`。
+/// 走這條而不是 `write_workspace_file`：那支只收文字，二進位過不去。
+#[tauri::command]
+pub fn save_pasted_image(workspace: String, name: String, base64: String) -> Result<String, String> {
+    /// 貼圖上限（超過的請存檔再拖進來，別讓整個 IPC 卡死）
+    const PASTE_MAX_BYTES: usize = 16 * 1024 * 1024;
+
+    let bytes = base64_decode(&base64)?;
+    if bytes.is_empty() {
+        return Err("貼上的圖片是空的".into());
+    }
+    if bytes.len() > PASTE_MAX_BYTES {
+        return Err(format!(
+            "貼上的圖片 {} MB，太大了（上限 16 MB）",
+            bytes.len() / 1024 / 1024
+        ));
+    }
+
+    // 檔名只留最後一段：前端給什麼都別讓它跑出 tmp/
+    let safe = Path::new(&name)
+        .file_name()
+        .map(|part| part.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis())
+        .unwrap_or(0);
+    let file_name = if safe.trim().is_empty() {
+        format!("paste-{stamp}.png")
+    } else {
+        safe
+    };
+
+    let trimmed = workspace.trim();
+    let dir = if trimmed.is_empty() {
+        std::env::temp_dir().join("pi-desktop-paste")
+    } else {
+        PathBuf::from(normalize_input(trimmed)).join("tmp")
+    };
+    fs::create_dir_all(&dir).map_err(|e| format!("開不了暫存資料夾 {}：{e}", dir.display()))?;
+    let target = dir.join(&file_name);
+    fs::write(&target, &bytes).map_err(|e| format!("寫不進 {}：{e}", target.display()))?;
+    Ok(plain_path(&fs::canonicalize(&target).unwrap_or(target)))
+}
+
 /// 目錄樹最多回這麼多筆（超過就標 `truncated`，前端只顯示前 N 筆）
 const TREE_MAX_ENTRIES: usize = 4000;
 /// 最多往下幾層（忽略清單已經擋掉大坑，這只是保險）
@@ -856,5 +939,38 @@ mod tests {
         )
         .expect_err("二進位檔要擋");
         assert!(error.contains("二進位"), "{error}");
+    }
+
+    #[test]
+    fn pasted_image_lands_in_workspace_tmp() {
+        let temp = TempWorkspace::new("paste");
+        // "PNG" 的 base64；結尾的 `=` padding 要能吃
+        let path = save_pasted_image(
+            temp.path().to_string_lossy().into_owned(),
+            "paste-1.png".into(),
+            "UE5H".into(),
+        )
+        .expect("應該寫得進去");
+        assert!(path.ends_with(r"tmp\paste-1.png"), "{path}");
+        assert_eq!(fs::read(&path).expect("讀回貼圖"), b"PNG");
+    }
+
+    #[test]
+    fn pasted_image_name_cannot_escape_tmp() {
+        let temp = TempWorkspace::new("paste-escape");
+        let path = save_pasted_image(
+            temp.path().to_string_lossy().into_owned(),
+            r"..\..\evil.png".into(),
+            "UE5H".into(),
+        )
+        .expect("應該還是寫得進去");
+        assert!(path.ends_with(r"tmp\evil.png"), "{path}");
+    }
+
+    #[test]
+    fn base64_decode_rejects_garbage_and_handles_padding() {
+        assert_eq!(base64_decode("UE5H").expect("PNG"), b"PNG");
+        assert_eq!(base64_decode("UEk=").expect("PI"), b"PI");
+        assert!(base64_decode("***").is_err());
     }
 }

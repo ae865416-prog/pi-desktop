@@ -11,6 +11,8 @@
   import { tick } from "svelte";
   import * as Collapsible from "$lib/components/ui/collapsible/index.js";
   import { composer } from "$lib/composer.svelte.js";
+  import ImageThumb from "$lib/components/app/ImageThumb.svelte";
+  import { imagePathsInText } from "$lib/media.svelte.js";
   import { viewport } from "$lib/viewport.svelte.js";
   import { patchStat } from "$lib/diff.js";
   import { codeEnhance } from "$lib/highlight.js";
@@ -212,13 +214,24 @@
     <div class="space-y-2.5">
       {#each rpc.items as item (item.id)}
         {#if item.role === "user"}
+          {@const images = imagePathsInText(item.text)}
           <div class="flex justify-end">
-            <div
-              class="markdown max-w-[85%] break-words rounded-2xl bg-secondary px-3 py-2 text-secondary-foreground md:max-w-[70%]"
-              use:codeEnhance
-            >
-              <!-- eslint-disable-next-line svelte/no-at-html-tags -- DOMPurify 已經洗過 -->
-              {@html renderMarkdown(item.text)}
+            <div class="flex max-w-[85%] flex-col items-end gap-1.5 md:max-w-[70%]">
+              <!-- 訊息裡引用的本機圖片：圓角縮圖卡片，點一下就開燈箱 -->
+              {#if images.length}
+                <div class="flex flex-wrap justify-end gap-2">
+                  {#each images as path (path)}
+                    <ImageThumb {path} imgClass="max-h-36 w-48" />
+                  {/each}
+                </div>
+              {/if}
+              <div
+                class="markdown max-w-full break-words rounded-2xl bg-secondary px-3 py-2 text-secondary-foreground"
+                use:codeEnhance
+              >
+                <!-- eslint-disable-next-line svelte/no-at-html-tags -- DOMPurify 已經洗過 -->
+                {@html renderMarkdown(item.text)}
+              </div>
             </div>
           </div>
         {:else if item.role === "tool"}

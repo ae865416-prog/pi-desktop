@@ -21,6 +21,12 @@
 - **MCP 是 `pi-mcp-adapter` 在管，不是 `-builtin:mcp`**：`settings.json` 的 `extensions` 裡那顆 `-builtin:mcp` 碰不到 `mcp.json`，改它的 `enabled` 對 MCP 一點影響也沒有；真正讀 `~/.pi/agent/mcp.json`、把 tools 掛進會話的是 `pi-mcp-adapter`。所以「MCP 開關」要藍在 adapter 上（`capabilities.rs` 就是這樣寫的）。
 - **Skill 關掉是加 `-name` 前綴，不是擬檔**：`settings.json` 的 `skills` 陣列是 `+name`／`-name` 的覆寫清單，關掉一顆等於插一條 `-name`；如果把 `SKILL.md` 擬掉或改名，pi 下次掃描會重新找到它（而且使用者的檔案不該被我們動）。
 - **`mcp.json` 的段落不能直接刪**：pi 對已知的預設項目有「自動復活」行為，移除段落後下次啟動又被補回去 —— 要真的關掉得留著段落並設 `"enabled": false`（`hidden: true` 才是從 GUI 清單徹底抽掉）。
+- **pi 的 stderr 只會 append，UI 無條件顯示就永遠卡住**：啟動掃描每個沒有模型的 provider 都噴一次 `no models match …`，`rpc://stderr` 只 append、從不清（新會話才清），左欄那塊紅字就一直在。現在 `src/lib/rpc.svelte.ts` 有 `STDERR_NOISE`（`no models match` 這類無害噪音直接丟掉）＋`stderrAt` 時間戳，`LeftPane.svelte` 的 `$effect` 看到新時間戳就顯示 3 秒再收掉，又有新錯才重計。
+- **`models.json` 的模型條目可以是字串也可以是物件**：`"models": ["local-7b"]` 與 `{ "id": "local-7b", … }` 都合法。要改單一模型的欄位（`contextWindow`／`thinkingLevelMap`／`samplingParams`）前得先把它升成物件，不然 `as_object_mut()` 回 `None`（`capabilities.rs` 的 `save_model_config` 已處理）。
+- **`samplingParams` 只對 OpenAI 相容 API 有效**：`anthropic-messages` 那條路徑 pi 不會送這六顆參數，UI 填了也是空的 —— 介面有標一句，不要當成全供應商通用。
+- **權限的「僅工作區」與「完全權限」差在路徑閘門**：`capabilities.rs`／`gate` 的 tier 字串 `full`＝不彈窗但路徑仍在工作區內，`unrestricted`＝跟 pi 預設一樣連路徑都不管。`gate.json` 的舊別名 `all` 必須留在 `full` 那一邊（`rpc.rs` 的 `Tier::parse`），底到 `unrestricted` 等於默默把使用者放寬到能跑出工作區外。
+- **npm 套件擴展的名稱不能用檔名**：`package_extensions()` 回的是 `src/index.ts` 這類相對路徑，一整套掛下來整排都是 `index.ts`；名稱要拿 `settings.packages` 的 `source` 去 `npm:` 前綴（`capabilities.rs` 的 `package_name`），有回歸測試 `package_extensions_use_package_names` 頂著。
+- **`--tools` 是啟動參數，切 `readonly` 不重啟就不會真的收工具**：`setTier()` 只寫 `gate.json`（熱切），gate extension 會在 `tool_call` 階段擋下來，所以功能上「僅查看」有效，但工具宣告還在系統提示詞裡。要連宣告都收得掉得重啟 pi＋`switch_session` 接回。
 
 ## 前端／dev
 
@@ -32,6 +38,7 @@
 - **dev 版 exe 同時只能跑一份**：網頁資料夾被佔住時，第二份會 `failed to create webview: HRESULT(0x8007139F)`。想帶 `--remote-debugging-port` 就得先把舊的那份（`tasklist | grep pi-desktop`）殺乾淨，再用 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=... npx tauri dev`（直接跑 exe 會因為少了 devUrl 的前置環境而失敗）。
 
 - **bits-ui 的 callback 是小颙峰，寫錯大小寫完全静默**：`ContextMenu.Item` 是 `onSelect`（內部 `this.opts.onSelect.current(...)`），寫成 `onselect` 不會報錯、選單照樣彈、點下去只會關起來什麼都不做 —— 症狀像「五個動作全壞」但其實一個都沒接上。同類坑：`onOpenChange`／`onValueChange`。Svelte 5 原生事件才是全小寫（`onclick`），兩套不要混。
+- **`bind:open` 到 store 的 `$state` 成員會靜默失效**：`<Dialog.Root bind:open={capabilities.centerOpen}>`（`ui/dialog/dialog.svelte` 裡面自己也有一層 `bind:open` 往 bits-ui 傳）會出現「store 真的變 `true`、但 Dialog 根本不渲染、console 一聲不坑」。要寫成 `open={capabilities.centerOpen}` ＋ `onOpenChange={(next) => (capabilities.centerOpen = next)}`。查到的時候別忘了先確認你 `await import()` 到的是不是頁面正在用的那份 store（見上一條，`.js`／`.ts` 是兩個模組實例，會給你假的 `true`）。
 - **被刪掉的檔讀磁碟一定炸（`os error 2`）**：`read_workspace_file` 是 `Err`，`git_diff` 裡面的 `resolve_in_workspace` 靠 `canonicalize` 擋逃逸，檔不在磁碟上就一併失敗 —— 但我們最想拿的正好是「刪掉前的內容」。現在 `src-tauri/src/git.rs` 的 `lexical_relative()` 純字串（不碰磁碟）算出相對路徑，再請 `ls-files --error-unmatch` 確認它本來是追蹤檔，才會拿到刪除 patch；沒追蹤又不在磁碟上就回空字串，前端就當「零淨變更」直接不顯示。前端也**不要**拿錯誤字串比對「是不是不存在」，問 `workspace_paths_exist`（回傳布林、不吐內容）。
 - **`rightPane.openFile()` 每點一個檔就可能多一頁（上限 8 頁）**：檔案總管點兩三下就爆了。換「同一個分頁換內容」要用 `openFileInTab(id, path)` — 它只換 `kind`／`path`／`file` 內容槽，不動分頁陣列。兩支都存 `settings`，別搞混。
 - **`opener:allow-open-path` 只給權限、不給 scope ＝ 一律被擋**：`capabilities/default.json` 寫成純字串 `"opener:allow-open-path"` 時 ACL 過了，但 opener 自己的 fs scope 是空的，`open_path` 直接回 `Not allowed to open path …`（Toast 上長得像「打不開這個檔」）。要寫成 `{ "identifier": "opener:allow-open-path", "allow": [{ "path": "**" }] }`。`**` 在 Windows 上連 `\\?\` verbatim 前綴都吃得下（用 `tauri::scope::fs::Pattern` 實測過）；`**/*` 也通，glob 在 Windows 把 `/` 和 `\` 當同一個分隔字元。注意兩個不對稱：`reveal_item_in_dir`（在檔案總管中顯示）**不查** opener scope、只查 ACL，所以同一個選單可能一個能動一個被擋；scope 是靜態的，抓不到執行期才知道的 `rpc.cwd`，所以現在是前端 `absoluteInWorkspace()` 當地一道、ACL 只放 `**`。

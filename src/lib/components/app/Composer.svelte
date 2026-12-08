@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { open } from "@tauri-apps/plugin-dialog";
+  import { getCurrentWebview } from "@tauri-apps/api/webview";  import { open } from "@tauri-apps/plugin-dialog";
   import Check from "@lucide/svelte/icons/check";
   import ChevronUp from "@lucide/svelte/icons/chevron-up";
   import Cpu from "@lucide/svelte/icons/cpu";
@@ -14,20 +14,31 @@
   import { Button } from "$lib/components/ui/button/index.js";
   import * as Select from "$lib/components/ui/select/index.js";
   import PopoverPanel from "$lib/components/app/PopoverPanel.svelte";
+  import ImageThumb from "$lib/components/app/ImageThumb.svelte";
   import CapabilityPopover from "$lib/components/app/capabilities/CapabilityPopover.svelte";
   import { rpc, type SlashCommand, type Tier } from "$lib/rpc.svelte.js";
   import { composer } from "$lib/composer.svelte.js";
+  import { isImagePath, media } from "$lib/media.svelte.js";
+  import { nativePath } from "$lib/workspacePath.js";
   import { settings } from "$lib/settings.svelte.js";
+  import { toasts } from "$lib/toast.svelte.js";
   import { viewport } from "$lib/viewport.svelte.js";
 
   const tierOptions: { value: Tier; label: string; hint: string }[] = [
     { value: "readonly", label: "僅查看", hint: "只能讀檔，任何寫入工具都會被拒絕" },
     { value: "confirm", label: "確認", hint: "寫入檔案與危險 bash 都要你同意才執行" },
-    { value: "full", label: "全開", hint: "pi 預設權限（仍限制在工作區內）" },
+    { value: "full", label: "僅工作區", hint: "不彈窗直接放行，但路徑仍限制在工作區內" },
+    {
+      value: "unrestricted",
+      label: "完全權限",
+      hint: "不彈窗也不限路徑，跟 pi 自己的預設一樣（可跑出工作區）",
+    },
   ];
 
   let pendingText = $state("");
   let textarea = $state<HTMLTextAreaElement | null>(null);
+  /** 原生拖曳進行中（畫虛線遮罩用） */
+  let dragging = $state(false);
   /** 整個對話框的外框（拿它算「除了輸入區以外還佔多少」） */
   let composerRoot = $state<HTMLDivElement | null>(null);
   /** 斜線指令選單選到第幾筆 */
@@ -99,6 +110,63 @@
     composer.attach(paths);
   }
 
+  /**
+   * 拖曳進來或貼上的路徑統一走這裡。
+   *
+   * 一般檔案只插 `@路徑`（pi 會自己讀）；圖片另外加一張縮圖，使用者才看得到自己附了什麼。
+   * 路徑格式一律過 `nativePath()` —— 檔案總管丟過來的是 `C:\a\b.png`，但拖曳事件在
+   * 某些來源會給 `/c/a/b.png`，插進草稿前要統一。
+   */
+  function acceptPaths(raw: string[]): void {
+    const paths = raw.map((path) => nativePath(path)).filter((path) => path.length > 0);
+    if (paths.length === 0) return;
+    composer.attach(paths);
+    const images = paths.filter(isImagePath);
+    if (images.length > 0) {
+      composer.addImages(images);
+      void media.ensure(images);
+    }
+  }
+
+  /** `btoa` 只吃 latin1：分段轉才不會在幾 MB 的截圖上炸 call stack */
+  function toBase64(bytes: Uint8Array): string {
+    let binary = "";
+    const chunk = 0x8000;
+    for (let index = 0; index < bytes.length; index += chunk) {
+      binary += String.fromCharCode(...bytes.subarray(index, index + chunk));
+    }
+    return btoa(binary);
+  }
+
+  /** 剪貼簿貼圖：先落地成 `tmp/paste-<timestamp>.png`，再當一般圖片接進來 */
+  async function pasteImage(file: File): Promise<void> {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (bytes.length === 0) return;
+    const ext = /^image\/(\w+)$/.exec(file.type)?.[1]?.replace("jpeg", "jpg") ?? "png";
+    try {
+      const path = await media.savePasted(`paste-${Date.now()}.${ext}`, toBase64(bytes));
+      acceptPaths([path]);
+      toasts.show(`貼圖已存到 ${path}`);
+    } catch (reason) {
+      toasts.show(reason instanceof Error ? reason.message : String(reason), "error");
+    }
+  }
+
+  /** `Ctrl+V`：剪貼簿有圖就攔下來，別讓 WebView 把它當文字塞進 textarea */
+  async function onPaste(event: ClipboardEvent): Promise<void> {
+    const items = event.clipboardData?.items;
+    if (!items) return;
+    const files: File[] = [];
+    for (const item of items) {
+      if (item.kind !== "file" || !item.type.startsWith("image/")) continue;
+      const file = item.getAsFile();
+      if (file) files.push(file);
+    }
+    if (files.length === 0) return;
+    event.preventDefault();
+    for (const file of files) await pasteImage(file);
+  }
+
   function onModelChange(key: string): void {
     const split = key.indexOf("::");
     if (split <= 0) return;
@@ -109,6 +177,8 @@
     const text = composer.draft;
     if (!text.trim()) return;
     composer.draft = "";
+    // 縮圖列是「這一輪要送的圖」：送出去就清掉（路徑已經在 text 裡）
+    composer.images = [];
     menuIndex = 0;
     // 自接的斜線指令先攔下來，走對應的 RPC
     const slash = /^\/([a-z-]+)(?:\s+([\s\S]*))?$/i.exec(text.trim());
@@ -302,7 +372,31 @@
     if (!rpc.models.length) void rpc.loadModels();
     // 視窗變高變矮，可用高度也跟著變
     window.addEventListener("resize", fitTextarea);
-    return () => window.removeEventListener("resize", fitTextarea);
+
+    // 原生拖曳：HTML5 `ondrop` 拿不到本機完整路徑，只能聽 webview 的事件
+    // （`unlisten()` 一定要做，熱重載會把元件重掛，不然每重載一次就多一份監聽器）
+    const unlisten = getCurrentWebview()
+      .onDragDropEvent((event) => {
+        const payload = event.payload;
+        if (payload.type === "enter" || payload.type === "over") {
+          dragging = true;
+          return;
+        }
+        if (payload.type === "leave") {
+          dragging = false;
+          return;
+        }
+        if (payload.type === "drop") {
+          dragging = false;
+          acceptPaths(payload.paths ?? []);
+        }
+      })
+      .catch(() => null);
+
+    return () => {
+      window.removeEventListener("resize", fitTextarea);
+      void unlisten.then((stop) => stop?.());
+    };
   });
 
   /**
@@ -340,6 +434,22 @@
     });
   });
 </script>
+
+<!-- 原生拖曳遮罩：固定在整個視窗上，`pointer-events-none` 才不會把 drop 事件自己吃掉 -->
+{#if dragging}
+  <div
+    class="pointer-events-none fixed inset-0 z-40 flex items-center justify-center bg-primary/10 p-6"
+  >
+    <div
+      class="rounded-2xl border-2 border-dashed border-primary bg-card/95 px-6 py-4 text-center shadow-lg"
+    >
+      <div class="text-sm font-medium">放開以附加檔案或圖片</div>
+      <div class="mt-1 text-[11px] font-normal text-muted-foreground">
+        圖片會多一張縮圖，其他檔案只插入路徑
+      </div>
+    </div>
+  </div>
+{/if}
 
 <!-- 輸入卡片：寬度跟上方訊息列表完全一致（同一個 clamp），底部留白讓它懸浮、不死貼視窗底緣 -->
 <div
@@ -419,11 +529,26 @@
       </div>
     {/if}
 
+    <!-- 待發送的圖片：可移除的縮圖預覽列（拖曳與 Ctrl+V 都會進來） -->
+    {#if composer.images.length}
+      <div class="flex flex-wrap gap-2 px-3 pt-3">
+        {#each composer.images as image (image)}
+          <ImageThumb
+            path={image}
+            removable
+            imgClass="h-16 w-24"
+            onremove={(path) => composer.removeImage(path)}
+          />
+        {/each}
+      </div>
+    {/if}
+
     <!-- 多行輸入：自己的邊框／陰影／focus ring 全部拿掉，交給外層卡片發光 -->
     <textarea
       bind:this={textarea}
       bind:value={composer.draft}
       onkeydown={onKeydown}
+      onpaste={onPaste}
       rows="2"
       class="selectable block max-h-[220px] min-h-[76px] w-full resize-none overflow-y-auto border-0 bg-transparent px-4 pt-3.5 pb-2 text-sm outline-none focus-visible:ring-0 placeholder:text-muted-foreground"
       placeholder={rpc.running

@@ -2,26 +2,32 @@
 
 ## 現在狀態
 
-- **能力中心四大模組全部落地**（後端 `src-tauri/src/capabilities.rs` 9 支命令＋前端設定中心／Popover／左欄重整）。`cargo check`、`cargo test`、`svelte-check`、`npm run build` 全綠；**還沒做 CDP 實機驗收**。
-- 設定中心走「直接改 pi 自己的檔案」路線：`~/.pi/agent/models.json`（`providers`）、`settings.json`（`skills` 的 `+`／`-` 前綴、`extensions`、`mcpServers`）、工作區 `.pi/*`。桌面版不另存一份，TUI 看到的就是同一份。
-- 套用時機分兩種：`models.json` 改完重跑 `probe_models` 就生效；`skills`／`extensions`／`mcp.json` 沒有 RPC 熱重載（`/reload` 只在互動式 TUI 活著，`prompt` 送它不會執行）→ UI 標 `restartPending` 並給「立即重啟」。
-- 左欄：工作區單行選擇器＋全寬 `+ 新會話`、`置頂／今天／過去 7 天／更早` 可摺疊分組（置頂存 `settings.pinnedSessions`）、hover 與右鍵都能置頂／改名／刪除、底部固定 `⚙️ 設定`＋`🧩 能力(N)`。
-- 輸入框 `⚡ 能力 N` 是精簡開關清單（技能／MCP／擴展前 8 項），「完整設定」跳設定中心；模型選單改成按供應商分組。
+- **對話區多媒體互動（`docs/plan-media-dragdrop.md` 全規格）已落地並 CDP 實機驗收過**：`Ctrl+V` 貼圖真的落地 `tmp/paste-*.png` → `@路徑` 插進草稿 → 縮圖列出現 → 點縮圖開燈箱（`1×1 · 100%`、顯示位置、複製路徑、Esc 關）→ 檔案刪掉後顯示「圖片已不存在」占位。`cargo test` 64 passed、`svelte-check` 0 errors 0 warnings、`npm run build` 綠。
+- 多媒體的三個關鍵決定：① `src-tauri/tauri.conf.json` 開 `app.security.assetProtocol`（`enable: true`、`scope: ["**"]`，為了工作區外的圖也載得到），前端一律走 `src/lib/media.svelte.ts` 的 `media.src()`。② 貼圖落地是新 Rust 命令 `save_pasted_image`（`src-tauri/src/files.rs`），前端只走 `media.savePasted()`；工作區在就寫 `<workspace>/tmp/`，沒有才回落系統 temp。③ 歷史訊息只認「`@` 開頭 + 圖片副檔名」（`imagePathsInText()`），不掃全文。
+- **只有「原生拖曳」沒實測**：`onDragDropEvent` 的 enter/over/leave/drop 無法用 JS 模擬，只做了程式碼檢視（`src/lib/components/app/Composer.svelte:377` 那組監聽有 `unlisten()`，`dragDropEnabled` 走 Tauri 預設 true）。虛線遮罩要人手從檔案總管拖一次才看得到。
+- **實測陷阱**：dev server 給模組帶 `?t=<ts>`，CDP 裡 `import('/src/lib/composer.svelte.ts')` 會拿到**另一個 module instance**，改 store 看起來完全沒反應、媒體 store 也空。要驗就從 `fetch('/src/lib/components/app/Composer.svelte')` 的原始碼抓帶 `?t` 的 import URL，或走真實 UI 事件（對 textarea dispatch 帶 `DataTransfer` 的 `ClipboardEvent('paste')`）。
+- 設定中心走「直接改 pi 自己的檔案」路線：`~/.pi/agent/models.json`（`providers`）、`settings.json`（`skills` 的 `+`／`-` 前綴、`extensions`、`mcpServers`、`packages`、`defaultTools`）、工作區 `.pi/*`。桌面版不另存一份，TUI 看到的就是同一份。
+- 套用時機：`models.json` 改完重跑 `probe_models` 就生效；`skills`／`extensions`／`mcp.json` 沒有 RPC 熱重載 → UI 標 `restartPending` 並給「立即重啟」。
+- 權限四段（ADR-0003 已修訂）：`僅查看`／`確認`／`僅工作區`／`完全權限`；`DEFAULT_TIER = "unrestricted"`，`src/lib/tiers.ts` 的 `tierKey()` 會 normalize 路徑（`\`→`/`、磁碟機大寫、其餘小寫），新舊會話共用同一套 key。
 
 ## 下一步
 
-- **實機驗收（CDP）**：`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222 npx tauri dev`，驗①新增供應商→測試連線→存檔→模型選單冒出該供應商分組；②`:memory` 以外的 skills 開關關掉後系統提示詞真的少了那條；③置頂重開程式還在；④右鍵選單貼邊不被裁。
-- 驗收要點：`probe_models` 對自訂 `baseUrl` 的 `GET /models` 失敗時前端只給 toast，沒有重試鈕（可補）。
+- **實機驗收剩下的四項（CDP）**：`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222 npx tauri dev`，驗①模型進階設定存檔後 `models.json` 真的多出 `samplingParams`／`thinkingLevelMap`／`input`；②stderr 紅字 3 秒自己收；③套件擴展（context-mode）開關寫進 `settings.packages`；④左欄置頂重開還在、右鍵選單貼邊不被裁。（⑤權限切「完全權限」、⑥「Agent 工具」開關寫 `defaultTools` 都已驗過。）
+- **人手驗一次原生拖曳**：拖 `.png` 進視窗看虛線遮罩、放開後縮圖列；拖一般檔案只該插 `@路徑`。
+- 工具掃描是靜態抓原始碼，動態註冊／Proxy 包的工具抓不到（`ctx_*`、`web_search`）。要完整名單得在 gate extension 的 `session_start` 把 `pi.getAllTools()` 寫成檔案給 GUI 讀。
+- `readonly` 目前只寫 `gate.json`、不重啟 pi，所以工具宣告還在（gate 會擋）；要真的收掉工具要重啟，ADR-0003 寫的是重啟那條路。
+- `probe_models` 對自訂 `baseUrl` 的 `GET /models` 失敗時前端只給 toast，沒有重試鈕（可補）。
 - 其餘等風派。
 
 ## 踩坑
 
-- 全部在 `docs/PITFALLS.md`。這輪三條：`pi-mcp-adapter` 才是真正管 MCP 的擴展（`-builtin:mcp` 那個不碰 `mcp.json`，改它沒用）；skill 關掉的機制是 `settings.skills` 的 `-name` 前綴，不是移動檔案；`mcp.json` 段落消失了 pi 會「自動復活」（要留 `enabled:false` 才真的關）。
-- 前端報 `Command xxx not found` ＝ exe 比源碼舊（`cargo test` 不算重編，`cargo build` 才算）。
-- Svelte 5 `$state` 陣列：`this.tabs = next` 之後要拿 store 裡那個 proxy 改欄位。
+- 全部在 `docs/PITFALLS.md`。近幾條：pi 的 stderr 只 append，UI 無條件顯示會永遠卡住（要噪音過濾＋時間戳）；`models.json` 的模型條目可以是字串，改欄位前要先升成物件；`samplingParams` 只對 OpenAI 相容 API 生效；`bind:open` 到 store 的 `$state` 成員會靜默失效（Dialog 不渲染也不報錯，改 `open=` ＋ `onOpenChange`）。
+- 前端報 `Command xxx not found` ＝ exe 比源碼舊（`cargo test` 不算重編，`cargo build` 才算；改 `tauri.conf.json` 也要重編，config 是編譯期嵌進去的）。
+- 改了 `.svelte.ts` 後 dev 有時吐舊模組（檔案監聽漏事件）→ `touch` 一下該檔再 reload 就好，不要急著懷疑程式碼。
 
 ## 索引
 
-- 決策：`docs/adr/`；能力中心原始需求與盤點：`docs/plan-capability-center.md`。
+- 決策：`docs/adr/`；能力中心原始需求與盤點：`docs/plan-capability-center.md`；多媒體規格：`docs/plan-media-dragdrop.md`。
 - 驗收腳本：`scripts/check-models.mjs [level]`、`scripts/check-gate.mjs readonly|confirm|full "<prompt>"`；探針：`scripts/README.md`。暫存、截圖、log 一律丟 `tmp/`。
 - 實機驗證走 CDP：`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222 npx tauri dev`（直接跑 exe 不生效），`/json/list` 取 target 後 `Page.captureScreenshot` 看畫面、`Runtime.evaluate` 打 invoke 驗命令。
+- 正式版 exe：`npx tauri build --no-bundle`（產物 `src-tauri/target/release/pi-desktop.exe`）。
