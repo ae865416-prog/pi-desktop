@@ -1,14 +1,11 @@
 <script lang="ts">
-  import { open } from "@tauri-apps/plugin-dialog";
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
-  import FolderOpen from "@lucide/svelte/icons/folder-open";
   import ListChecks from "@lucide/svelte/icons/list-checks";
   import PanelLeftClose from "@lucide/svelte/icons/panel-left-close";
   import Pencil from "@lucide/svelte/icons/pencil";
   import Pin from "@lucide/svelte/icons/pin";
   import PinOff from "@lucide/svelte/icons/pin-off";
   import Play from "@lucide/svelte/icons/play";
-  import Plus from "@lucide/svelte/icons/plus";
   import Puzzle from "@lucide/svelte/icons/puzzle";
   import RefreshCw from "@lucide/svelte/icons/refresh-cw";
   import Search from "@lucide/svelte/icons/search";
@@ -30,6 +27,8 @@
   } from "$lib/components/ui/dialog/index.js";
   import { capabilities } from "$lib/capabilities.svelte.js";
   import { gitChanges } from "$lib/gitChanges.svelte.js";
+  import WorkspaceTree from "$lib/components/app/WorkspaceTree.svelte";
+  import { sessions } from "$lib/sessions.svelte.js";
   import { rpc, type PiSession } from "$lib/rpc.svelte.js";
   import { MAX_LEFT_PANE_WIDTH, MIN_LEFT_PANE_WIDTH, settings } from "$lib/settings.svelte.js";
   import { viewport } from "$lib/viewport.svelte.js";
@@ -192,6 +191,8 @@
       batchBusy = false;
     }
   }
+  /** 左側的工作區樹收起來時，下面的會話卡也一起收（WorkspaceTree 控制） */
+  let activeCollapsed = $state(false);
   /** 專案信任詢問（ADR-0009：每個資料夾問一次，答案進 state.json） */
   let trustOpen = $state(false);
   let trustBusy = $state(false);
@@ -277,24 +278,6 @@
     }
   }
 
-  async function pickWorkspace(): Promise<void> {
-    const picked = await open({ directory: true, multiple: false, title: "選擇工作區資料夾" });
-    if (typeof picked !== "string") return;
-    settings.setWorkspace(picked);
-    // 換資料夾就重新問一次信任（ADR-0009：每個資料夾問一次）
-    trustAskedFor = null;
-    await rpc.loadTrust(picked).catch(() => {});
-    if (rpc.trust === null) {
-      // 答案還沒下來：先別 spawn，等信任對話框回答（沒問過就默默跳過專案資源才是真坑）
-      trustError = null;
-      trustAskedFor = picked;
-      trustOpen = true;
-      return;
-    }
-    // 選完就直接開，不用再按一次「新會話」
-    await startSession();
-  }
-
   /** 停止／啟動同一顆按鈕（停止後那顆按鈕會消失，使用者會找不到怎麼再開） */
   async function toggleRunning(): Promise<void> {
     if (rpc.running) {
@@ -317,12 +300,13 @@
     }
   }
 
-  /** 接續舊會話：pi 會自己把歷史讀回來 */
-  async function resumeSession(path: string): Promise<void> {
+  /** 接續舊會話：**開一顆新的 pi 並估一個分頁**（不再把手上這顆重開） */
+  async function resumeSession(session: PiSession): Promise<void> {
     if (!workspace || busy) return;
     busy = true;
     try {
-      await rpc.openSession(path);
+      await sessions.openSessionIn(workspace, session.path, session.title);
+      await rpc.loadSessions();
     } catch {
       /* rpc.error 已經有訊息 */
     } finally {
@@ -393,12 +377,6 @@
     }
   }
 
-  /** 只要檔名那一段（工作區選擇器只給一行，完整路徑在 title） */
-  function baseName(path: string): string {
-    const parts = path.split(/[\\/]/).filter(Boolean);
-    return parts.at(-1) ?? path;
-  }
-
   /** 輸入框一出現就抓焦點（改名不用再點一下） */
   function autofocus(node: HTMLInputElement): void {
     node.focus();
@@ -443,40 +421,7 @@
 
   <div class="min-h-0 flex-1 space-y-2 overflow-y-auto px-2 pb-2">
     <div class="space-y-1.5">
-      <!-- 工作區：單行就夠（資料夾圖示＋截斷檔名＋切換圖示），完整路徑放 title -->
-      <div class="flex items-center gap-1 rounded-md px-1 py-0.5 hover:bg-sidebar-accent">
-        <FolderOpen class="size-3.5 shrink-0 text-muted-foreground" />
-        <button
-          type="button"
-          class="min-w-0 flex-1 truncate text-left text-xs {workspace
-            ? 'text-foreground'
-            : 'text-muted-foreground'}"
-          title={workspace ?? "尚未綁定工作區（點一下選資料夾）"}
-          onclick={() => void pickWorkspace()}
-        >
-          {workspace ? baseName(workspace) : "選擇工作區"}
-        </button>
-        <button
-          type="button"
-          class="shrink-0 rounded p-0.5 text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
-          aria-label="切換工作區資料夾"
-          title="換資料夾"
-          onclick={() => void pickWorkspace()}
-        >
-          <RefreshCw class="size-3" />
-        </button>
-      </div>
-
-      <Button
-        class="w-full"
-        size="sm"
-        disabled={!workspace || busy}
-        title="新會話（Ctrl+N）"
-        onclick={() => void startSession()}
-      >
-        <Plus class="size-3.5" />
-        新會話
-      </Button>
+      <WorkspaceTree bind:activeCollapsed />
 
       {#if workspace}
         <button
@@ -506,6 +451,7 @@
       {/if}
     </div>
 
+    {#if !activeCollapsed}
     <div class="rounded-lg border border-sidebar-border p-2 text-xs">
       <div class="flex items-center justify-between gap-1">
         <span class="font-medium">會話</span>
@@ -641,7 +587,7 @@
                       title={`${session.path}\n${session.cwd}`}
                       disabled={busy}
                       onclick={() =>
-                        selectMode ? togglePicked(session.path) : void resumeSession(session.path)}
+                        selectMode ? togglePicked(session.path) : void resumeSession(session)}
                     >
                       <span class="truncate">{session.title || session.id.slice(0, 8)}</span>
                       <span class="ml-auto shrink-0 text-[10px] opacity-70">
@@ -726,6 +672,7 @@
         {/if}
       {/if}
     </div>
+    {/if}
 
     {#if rpc.statusText}
       <div class="rounded-lg border border-sidebar-border p-2 text-xs text-muted-foreground">

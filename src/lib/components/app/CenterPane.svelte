@@ -1,9 +1,12 @@
 <script lang="ts">
   import PanelLeft from "@lucide/svelte/icons/panel-left";
   import PanelRight from "@lucide/svelte/icons/panel-right";
+  import Volume2 from "@lucide/svelte/icons/volume-2";
+  import VolumeX from "@lucide/svelte/icons/volume-x";
   import Composer from "$lib/components/app/Composer.svelte";
   import ImageLightbox from "$lib/components/app/ImageLightbox.svelte";
   import MessageList from "$lib/components/app/MessageList.svelte";
+  import SessionTabs from "$lib/components/app/SessionTabs.svelte";
   import { rpc } from "$lib/rpc.svelte.js";
   import { settings } from "$lib/settings.svelte.js";
   import { viewport } from "$lib/viewport.svelte.js";
@@ -53,6 +56,21 @@
     <button
       type="button"
       class="rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+      class:bg-muted={!settings.soundEnabled}
+      title={settings.soundEnabled ? "完成提示音：開（點一下靜音）" : "完成提示音：關（點一下開啟）"}
+      aria-pressed={settings.soundEnabled}
+      onclick={() => settings.toggleSound()}
+    >
+      {#if settings.soundEnabled}
+        <Volume2 class="size-4" />
+      {:else}
+        <VolumeX class="size-4" />
+      {/if}
+    </button>
+
+    <button
+      type="button"
+      class="rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
       class:bg-muted={settings.rightPaneOpen}
       title={settings.rightPaneOpen ? "收合檢視器（Ctrl+Shift+\）" : "展開檢視器（Ctrl+Shift+\）"}
       aria-pressed={settings.rightPaneOpen}
@@ -61,6 +79,8 @@
       <PanelRight class="size-4" />
     </button>
   </header>
+
+  <SessionTabs />
 
   <MessageList />
   <Composer />

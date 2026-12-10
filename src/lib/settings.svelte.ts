@@ -17,6 +17,8 @@ export type PaneSide = "left" | "right";
 
 type Stored = {
   workspace?: string | null;
+  /** 左欄工作區樹（之前的工作區清單，新到舊） */
+  workspaces?: string[];
   /** 設定檔裡「原本」的寫法（收斂前），只用來判斷要不要把收斂後的値寫回去 */
   rawWorkspace?: string | null;
   model?: ModelRef | null;
@@ -34,6 +36,8 @@ type Stored = {
   trustSnoozed?: string[];
   /** 置頂的會話（`session.path`）：左欄固定排在最上面 */
   pinnedSessions?: string[];
+  /** 一輪跑完的提示音（預設開） */
+  soundEnabled?: boolean;
 };
 
 /**
@@ -96,11 +100,21 @@ function readStored(): Stored {
     const storedTabs = Array.isArray(data.rightPaneTabs)
       ? data.rightPaneTabs.map(toStoredTab).filter((entry): entry is StoredTab => entry !== null)
       : [];
+    const storedWorkspaces = Array.isArray(data.workspaces)
+      ? data.workspaces
+          .filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0)
+          .map((entry) => cleanWorkspacePath(entry) || entry)
+          .filter(
+            (entry, index, list) =>
+              list.findIndex((candidate) => workspaceKey(candidate) === workspaceKey(entry)) === index,
+          )
+      : undefined;
     return {
       workspace:
         typeof data.workspace === "string" && data.workspace
           ? cleanWorkspacePath(data.workspace)
           : undefined,
+      workspaces: storedWorkspaces,
       rawWorkspace: typeof data.workspace === "string" && data.workspace ? data.workspace : undefined,
       model:
         model && typeof model.provider === "string" && typeof model.id === "string"
@@ -145,7 +159,8 @@ function readStored(): Stored {
  * 這裡**不做** canonicalize（webview 拿不到），所以只保證「同一串路徑寫法」會對上：
  * 資料夾選擇器每次都回同一種寫法，夠用。
  */
-function workspaceKey(path: string): string {
+/** 工作區路徑比對用的鍵（左欄樹／信任名單共用）。 */
+export function workspaceKey(path: string): string {
   return path
     .trim()
     .replace(/\\/g, "/")
@@ -162,6 +177,10 @@ function fromStored(value: number, side: PaneSide): number {
 class SettingsStore {
   /** 上次綁定的工作區：開程式就自動接續（ADR-0004 修訂） */
   workspace = $state<string | null>(null);
+  /** 左欄的工作區樹（新到舊；第一個是最近用過的） */
+  workspaces = $state<string[]>([]);
+  /** 一輪跑完要不要響提示音 */
+  soundEnabled = $state(true);
   model = $state<ModelRef | null>(null);
   thinkingLevel = $state<string>(DEFAULT_THINKING_LEVEL);
   leftPaneOpen = $state<boolean>(DEFAULT_LEFT_PANE_OPEN);
@@ -191,6 +210,14 @@ class SettingsStore {
   constructor() {
     const stored = readStored();
     this.workspace = stored.workspace ?? null;
+    // 舊版只存一顆工作區：讀進來就自動升級成清單（第 3 期），不要讓它一開就空白
+    this.workspaces = stored.workspaces ?? (this.workspace ? [this.workspace] : []);
+    if (
+      this.workspace &&
+      !this.workspaces.some((path) => workspaceKey(path) === workspaceKey(this.workspace!))
+    ) {
+      this.workspaces = [this.workspace, ...this.workspaces];
+    }
     this.model = stored.model ?? null;
     this.thinkingLevel = stored.thinkingLevel ?? DEFAULT_THINKING_LEVEL;
     this.leftPaneOpen = stored.leftPaneOpen ?? DEFAULT_LEFT_PANE_OPEN;
@@ -208,6 +235,7 @@ class SettingsStore {
         : null;
     this.trustSnoozed = stored.trustSnoozed ?? [];
     this.pinnedSessions = stored.pinnedSessions ?? [];
+    this.soundEnabled = stored.soundEnabled ?? true;
     // 舊設定裡的寫法（例如 `D:\\\\a\\\\b`）讀進來收一次就順手寫回去，
     // 不要讓它下次又被讀回來：同一顆資料夾換一種寫法，pi 的會話清單就對不上。
     if (stored.rawWorkspace && stored.rawWorkspace !== this.workspace) this.#persist();
@@ -228,9 +256,45 @@ class SettingsStore {
     // 不管是資料夾選擇器回來的、還是 agent／舊設定給的，一律先收乾淨：
     // 同一顆資料夾用 `D:\\a\\b` 跟 `D:\a\b` 去問 `list_sessions`，pi 只認得後面那種寫法。
     const next = path === null ? null : cleanWorkspacePath(path) || null;
+    if (next === null) {
+      if (this.workspace === null) return;
+      this.workspace = null;
+      this.#persist();
+      return;
+    }
+    this.#upsertWorkspace(next);
     if (this.workspace === next) return;
     this.workspace = next;
     this.#persist();
+  }
+
+  /** 把一顆工作區加進左欄樹（重複的就拉到最前面），並設成 active */
+  addWorkspace(path: string): string {
+    const next = cleanWorkspacePath(path) || path;
+    this.#upsertWorkspace(next);
+    if (this.workspace !== next) {
+      this.workspace = next;
+      this.#persist();
+    }
+    return next;
+  }
+
+  /** 從左欄移除工作區（只動清單，不碰磁碟上的任何檔） */
+  removeWorkspace(path: string): void {
+    const key = workspaceKey(path);
+    const next = this.workspaces.filter((entry) => workspaceKey(entry) !== key);
+    if (next.length === this.workspaces.length) return;
+    this.workspaces = next;
+    if (this.workspace && workspaceKey(this.workspace) === key) {
+      this.workspace = next[0] ?? null;
+    }
+    this.#persist();
+  }
+
+  #upsertWorkspace(path: string): void {
+    const key = workspaceKey(path);
+    const rest = this.workspaces.filter((entry) => workspaceKey(entry) !== key);
+    this.workspaces = [path, ...rest];
   }
 
   /** 記住使用者選的模型（下次開會話會自動套回去）。 */
@@ -340,6 +404,13 @@ class SettingsStore {
     this.#persist();
   }
 
+  /** 靜音開關（提示音） */
+  toggleSound(enabled = !this.soundEnabled): void {
+    if (this.soundEnabled === enabled) return;
+    this.soundEnabled = enabled;
+    this.#persist();
+  }
+
   /** 會話被刪掉時把置頂一起清掉（不然清單上會留一條永遠對不上的路徑） */
   forgetPinned(paths: string[]): void {
     const next = this.pinnedSessions.filter((item) => !paths.includes(item));
@@ -351,6 +422,7 @@ class SettingsStore {
   #persist(): void {
     const body: Stored = {
       workspace: this.workspace,
+      workspaces: this.workspaces.length > 0 ? this.workspaces : undefined,
       model: this.model,
       thinkingLevel: this.thinkingLevel,
       leftPaneOpen: this.leftPaneOpen,
@@ -358,6 +430,7 @@ class SettingsStore {
       rightPaneTab: this.rightPaneTab,
       rightPaneTabs: this.rightPaneTabs,
       rightPaneActive: this.rightPaneActive,
+      soundEnabled: this.soundEnabled,
       leftPaneWidth: this.leftPaneWidth,
       rightPaneWidth: this.rightPaneWidth,
       trustSnoozed: this.trustSnoozed.length > 0 ? this.trustSnoozed : undefined,

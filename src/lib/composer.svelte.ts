@@ -6,7 +6,13 @@
  * 放這裡兩邊都能綁同一個值，又不用繞事件巴士。
  */
 
-class ComposerStore {
+import { activeSession, proxyFor } from "$lib/active.js";
+
+/**
+ * 一顆會話一個實例（`rpc` 的 runtime 自己 new 一顆）。
+ * 對外仍然匯出 `composer` facade 給元件用，內部一律走 active 那一顆。
+ */
+export class ComposerStore {
   /** 目前草稿（textarea `bind:value` 直接綁這個） */
   draft = $state("");
   /** 外部每填一次就 +1：Composer 拿它觸發 textarea 聚焦 */
@@ -68,4 +74,8 @@ class ComposerStore {
   }
 }
 
-export const composer = new ComposerStore();
+/** 目前 active 會話的輸入框草稿（第二期：草稿跟會話走，切分頁不會互相蓋）。 */
+export const composer: ComposerStore = proxyFor<ComposerStore>(
+  {},
+  () => activeSession()?.composer ?? null,
+);
