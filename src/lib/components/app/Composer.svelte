@@ -6,6 +6,7 @@
   import DatabaseZap from "@lucide/svelte/icons/database-zap";
   import ListOrdered from "@lucide/svelte/icons/list-ordered";
   import Paperclip from "@lucide/svelte/icons/paperclip";
+  import RefreshCw from "@lucide/svelte/icons/refresh-cw";
   import Search from "@lucide/svelte/icons/search";
   import Square from "@lucide/svelte/icons/square";
   import Send from "@lucide/svelte/icons/send";
@@ -667,8 +668,19 @@
               </div>
             </div>
           </PopoverPanel>
+        {:else}
+          <!-- 模型清單沒抓回來（probe_models 失敗或還在跑）：給一顆重試，不要默默空白 -->
+          <button
+            type="button"
+            class="flex h-7 items-center gap-1 rounded-md px-1.5 text-[11px] text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+            title={rpc.error ?? "模型清單還沒抓回來，點一下重試"}
+            disabled={rpc.modelsLoading}
+            onclick={() => void rpc.loadModels()}
+          >
+            <RefreshCw class="size-3 shrink-0 {rpc.modelsLoading ? 'animate-spin' : ''}" />
+            {#if !viewport.narrow}<span>{rpc.modelsLoading ? "讀取模型…" : "重試模型清單"}</span>{/if}
+          </button>
         {/if}
-        <!-- 送出鍵雙態：還在跑而且草稿是空的 → 停止鍵 -->
         {#if rpc.streaming && !composer.draft.trim() && composer.images.length === 0}
           <Button
             size="sm"

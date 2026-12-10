@@ -8,6 +8,7 @@
   import CapabilityCenter from "$lib/components/app/CapabilityCenter.svelte";
   import * as Sheet from "$lib/components/ui/sheet/index.js";
   import { rpc } from "$lib/rpc.svelte.js";
+  import { sessions } from "$lib/sessions.svelte.js";
   import { rightPane } from "$lib/rightPane.svelte.js";
   import { settings } from "$lib/settings.svelte.js";
   import { cleanWorkspacePath } from "$lib/utils.js";
@@ -41,7 +42,11 @@
       if (initial && initial !== settings.workspace) settings.setWorkspace(initial);
       // 先問一次信任（Rust 讀 state.json 決定 spawn 要帶 `-a` 還是 `-na`）
       if (cwd) await rpc.loadTrust(cwd).catch(() => {});
-      if (cwd && !rpc.running) await rpc.start(cwd).catch(() => {});
+      // 上次看的那顆分頁接回來（休眠分頁到這裡才真的 spawn，也只 spawn 這一顆）
+      if (cwd && !rpc.running) {
+        await sessions.reconcilePool().catch(() => {});
+        await sessions.startActiveIn(cwd).catch(() => {});
+      }
     })();
 
     return () => {

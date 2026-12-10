@@ -96,12 +96,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             ping,
             initial_workspace,
-            rpc::rpc_start,
             rpc::rpc_open_session,
             rpc::rpc_close_session,
             rpc::rpc_pool_status,
             rpc::rpc_send,
-            rpc::rpc_stop,
             rpc::rpc_pid,
             rpc::rpc_set_tier,
             files::read_workspace_file,

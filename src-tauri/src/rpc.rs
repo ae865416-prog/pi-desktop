@@ -4,11 +4,8 @@
 //! - stdout：pi 吐 `response` / session 事件 / `extension_ui_request`（只切 LF，見 docs/rpc.md）
 //! - stderr：診斷訊息，另外轉出去讓前端能顯示
 //!
-//! 事件名：
-//! - 舊（裸 payload，只有 legacy 會話會發，第 2 期前端改完就拔掉）：
-//!   `rpc://record`、`rpc://stderr`、`rpc://exit`
-//! - 新（帶 sessionId，多工作區並行用）：
-//!   `rpc://session-record`、`rpc://session-stderr`、`rpc://session-exit`
+//! 事件名（全部帶 `sessionId`，多工作區並行靠它分流）：
+//! `rpc://session-record`、`rpc://session-stderr`、`rpc://session-exit`
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -25,13 +22,6 @@ use crate::trust;
 
 /// 同時最多幾顆 pi（多工作區並行，見 docs/plan-multi-workspace.md）
 pub const MAX_SESSIONS: usize = 6;
-/// 舊介面（`rpc_start`／`rpc_stop`）用的固定 session key
-pub const LEGACY_SESSION_ID: &str = "legacy";
-
-pub const EVENT_RECORD: &str = "rpc://record";
-pub const EVENT_STDERR: &str = "rpc://stderr";
-pub const EVENT_EXIT: &str = "rpc://exit";
-
 pub const EVENT_SESSION_RECORD: &str = "rpc://session-record";
 pub const EVENT_SESSION_STDERR: &str = "rpc://session-stderr";
 pub const EVENT_SESSION_EXIT: &str = "rpc://session-exit";
@@ -82,13 +72,6 @@ enum RecordPayload {
     Json(serde_json::Value),
     /// 不是合法 JSON 的行（理論上不該出現，看到就是 pi 版本變了）
     Raw(String),
-}
-
-#[derive(Serialize, Clone)]
-struct ExitPayload {
-    code: Option<i32>,
-    /// 死掉的是哪一顆：重新啟動時舊世代也會收到 exit，前端靠這個分辨殘響
-    pid: u32,
 }
 
 #[derive(Serialize, Clone)]
@@ -189,13 +172,6 @@ fn resolve_gate_extension(app: &AppHandle) -> Option<PathBuf> {
     None
 }
 
-fn gate_file_path(app: &AppHandle) -> Result<PathBuf, String> {
-    app.path()
-        .app_config_dir()
-        .map(|dir| dir.join("gate.json"))
-        .map_err(|e| format!("拿不到設定目錄：{e}"))
-}
-
 /// 每個 session 一份 gate 檔的位置：`<app config>/gates/<id>.json`。
 fn gate_dir(app: &AppHandle) -> Result<PathBuf, String> {
     app.path()
@@ -271,16 +247,12 @@ fn write_gate_tier(path: &Path, tier: Tier) -> Result<(), String> {
 /// 只改權限檔，不動已經在跑的 pi（下一個 tool call 就生效）。
 #[tauri::command]
 pub fn rpc_set_tier(
-    app: AppHandle,
     pool: State<'_, RpcPool>,
     session_id: Option<String>,
     tier: String,
 ) -> Result<String, String> {
     let tier = Tier::parse(Some(&tier));
-    // 舊介面（不指名會話）：全部一起改，行為跟以前一樣
-    if session_id.is_none() {
-        write_gate_tier(&gate_file_path(&app)?, tier)?;
-    }
+    // 不指名會話＝所有會話一起改（各自寫自己的 gate 檔，不會互相蓋）
     let mut guard = pool.0.lock().map_err(|_| "RPC 池的鎖壞了".to_string())?;
     for runtime in guard.values_mut() {
         if let Some(id) = session_id.as_deref() {
@@ -360,28 +332,6 @@ pub(crate) fn build_pi_command(
     cmd
 }
 
-/// 舊介面：啟動唯一一顆 pi（第 2 期前端改用 `rpc_open_session`）。
-#[tauri::command]
-pub fn rpc_start(
-    app: AppHandle,
-    pool: State<'_, RpcPool>,
-    cwd: String,
-    session: Option<String>,
-    extra_args: Option<Vec<String>>,
-    tier: Option<String>,
-) -> Result<RpcStartInfo, String> {
-    open_session_inner(
-        &app,
-        &pool.0,
-        LEGACY_SESSION_ID,
-        &cwd,
-        session.as_deref(),
-        &extra_args.unwrap_or_default(),
-        tier.as_deref(),
-        true,
-    )
-}
-
 /// 新介面：開一顆會話（同一個 sessionId 重開就先砍舊的再開）。
 #[tauri::command]
 pub fn rpc_open_session(
@@ -404,11 +354,9 @@ pub fn rpc_open_session(
         session.as_deref(),
         &extra_args.unwrap_or_default(),
         tier.as_deref(),
-        false,
     )
 }
 
-/// `legacy` ＝走舊的單一 gate 檔與舊事件名（相容用）。
 #[allow(clippy::too_many_arguments)]
 fn open_session_inner(
     app: &AppHandle,
@@ -418,7 +366,6 @@ fn open_session_inner(
     session: Option<&str>,
     extra: &[String],
     tier: Option<&str>,
-    legacy: bool,
 ) -> Result<RpcStartInfo, String> {
     let cwd_path = PathBuf::from(cwd);
     if !cwd_path.is_dir() {
@@ -429,11 +376,7 @@ fn open_session_inner(
     let wanted_tier = Tier::parse(tier);
     let extension = resolve_gate_extension(app)
         .ok_or_else(|| "找不到 extensions/pi-desktop-gate.ts，無法套用權限限制".to_string())?;
-    let gate_file = if legacy {
-        gate_file_path(app)?
-    } else {
-        session_gate_file(app, session_id)?
-    };
+    let gate_file = session_gate_file(app, session_id)?;
     write_gate_tier(&gate_file, wanted_tier)?;
     let gate = GateSetup {
         extension,
@@ -479,9 +422,8 @@ fn open_session_inner(
         shared.clone(),
         key.clone(),
         pid,
-        legacy,
     );
-    spawn_stderr_reader(app.clone(), stderr, shared.clone(), key.clone(), legacy);
+    spawn_stderr_reader(app.clone(), stderr, shared.clone(), key.clone());
 
     {
         let mut guard = shared.lock().map_err(|_| "RPC 池的鎖壞了".to_string())?;
@@ -584,20 +526,6 @@ pub fn rpc_close_session(pool: State<'_, RpcPool>, session_id: Option<String>) -
     Ok(())
 }
 
-/// 舊介面：收掉全部（以前只有一顆，現在呼叫 end-all，前端第 2 期改完就拔掉）。
-#[tauri::command]
-pub fn rpc_stop(pool: State<'_, RpcPool>) -> Result<(), String> {
-    let mut guard = pool.0.lock().map_err(|_| "RPC 池的鎖壞了".to_string())?;
-    let drained: Vec<SessionRuntime> = guard.drain().map(|(_, runtime)| runtime).collect();
-    drop(guard);
-    for mut session in drained {
-        kill_tree(session.pid);
-        let _ = session.child.kill();
-        let _ = session.child.wait();
-    }
-    Ok(())
-}
-
 /// 指定會話的 pid（沒指名就是唯一那顆）。
 #[tauri::command]
 pub fn rpc_pid(pool: State<'_, RpcPool>, session_id: Option<String>) -> Result<Option<u32>, String> {
@@ -649,7 +577,6 @@ fn spawn_stdout_reader(
     shared: Arc<Mutex<HashMap<String, SessionRuntime>>>,
     session_id: String,
     pid: u32,
-    legacy: bool,
 ) {
     thread::spawn(move || {
         let mut reader = BufReader::new(stream);
@@ -673,9 +600,6 @@ fn spawn_stdout_reader(
                         Ok(value) => RecordPayload::Json(value),
                         Err(_) => RecordPayload::Raw(line),
                     };
-                    if legacy {
-                        let _ = app.emit(EVENT_RECORD, payload.clone());
-                    }
                     let _ = app.emit(
                         EVENT_SESSION_RECORD,
                         SessionRecordPayload {
@@ -700,9 +624,6 @@ fn spawn_stdout_reader(
                 }
             }
         }
-        if legacy {
-            let _ = app.emit(EVENT_EXIT, ExitPayload { code, pid });
-        }
         let _ = app.emit(
             EVENT_SESSION_EXIT,
             SessionExitPayload {
@@ -719,7 +640,6 @@ fn spawn_stderr_reader(
     stream: impl Read + Send + 'static,
     _shared: Arc<Mutex<HashMap<String, SessionRuntime>>>,
     session_id: String,
-    legacy: bool,
 ) {
     thread::spawn(move || {
         let reader = BufReader::new(stream);
@@ -739,9 +659,6 @@ fn spawn_stderr_reader(
                     let line = String::from_utf8_lossy(&buf).into_owned();
                     #[cfg(debug_assertions)]
                     crate::logln!("[rpc:{session_id}:stderr] {}", truncate_for_log(&line));
-                    if legacy {
-                        let _ = app.emit(EVENT_STDERR, line.clone());
-                    }
                     let _ = app.emit(
                         EVENT_SESSION_STDERR,
                         SessionStderrPayload {

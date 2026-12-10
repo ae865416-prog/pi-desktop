@@ -217,3 +217,30 @@ activeSessionId: string | null
 - 三色圈圈：執行中呼吸、完成亮綠、閒置灰；綠燈要等使用者點進去看才轉灰。
 - 完成提示音在失焦或看別的分頁時響，可靜音。
 - `cargo test`、`svelte-check` 全綠；`npx tauri build --no-bundle` 出的 exe 實機 OK。
+
+## 六、合併後的補強（main 上直接做）
+
+風驗收後追加的六條，全部落地並經 CDP 實機驗證：
+
+1. **分頁持久化**：`settings.openTabs`（`{ workspace, sessionPath, sessionFile, title }` 陣列）
+   ＋`settings.activeTab`。重開程式把分頁擺回來，但**只 spawn 上次看的那一顆**，
+   其餘是休眠分頁（`opened && !running`），點到才 `start()` 接續。
+   `#persistTabs()` 用 `$effect.root` 監看 `openSessions`／順序／標題／active 索引。
+2. **重載 webview 的孤兒進程**：`sessions.reconcilePool()` 在 boot 時先把 Rust 池裡
+   不屬於「正在跑的分頁」的 sessionId 收掉 —— 前端 key 每次重載都從 `s1` 重數，
+   不收就會讓舊進程的事件串到新的休眠分頁。
+3. **6 個上限前端先擋**：`MAX_SESSIONS`／`atCapacity`，`openNewIn()` 滿了就回 `null`
+   ＋toast「最多同時 6 個會話，先關一個再開」，不會先 spawn 才吃到後端錯誤。
+4. **拔掉 legacy**：Rust 刪 `rpc_start`／`rpc_stop`／`LEGACY_SESSION_ID`／裸 payload
+   事件／`ExitPayload`／`gate_file_path`／`legacy` 參數；`rpc_set_tier` 不再寫全域
+   `gate.json`（不指名就是所有會話各自寫自己的）。前端刪 `RpcStore.openSession()`
+   以外的舊入口（該方法保留給「重啟這一顆」語意）。
+5. **分頁列操作**：拖曳排序（`sessions.moveTab`）、中鍵關閉、右鍵選單
+   （關閉這個／關閉其他／關閉全部）、橫向滾動列隱藏卷軸。
+6. **標題同步＋模型重試**：`#syncTitleFromList()` 在每次 `loadSessions()` 後把
+   pi 的 title 回寫到分頁；`agent_settled` 順手拉一次清單。`probe_models` 失敗時
+   模型位置變「重試模型清單」按鈕。
+
+實機證據：3 分頁重載後 2 休眠 1 活（pool 只剩活的那顆）；點休眠分頁 → 新 pid ＋歷史回來；
+中鍵關分頁 → 該 pid 消失；拖曳後 `settings.openTabs` 順序跟著變；開到 6 顆後第 7 個
+被擋下並跳 toast；700px 窄視窗 6 個分頁橫向滾動不破版。

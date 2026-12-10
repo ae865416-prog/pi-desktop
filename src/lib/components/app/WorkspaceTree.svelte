@@ -87,7 +87,9 @@
     busyKey = workspace;
     try {
       settings.setWorkspace(workspace);
-      sessions.openNewIn(workspace);
+      const store = sessions.openNewIn(workspace);
+      // 名額滿了（openNewIn 已經彈過 toast）：不要再往下 spawn
+      if (!store) return;
       // 沒問過信任就不要默默 spawn：LeftPane 的信任對話框會自己彈（它盯著 rpc.trust）
       await rpc.loadTrust(workspace).catch(() => {});
       if (rpc.trust === null && !settings.isTrustSnoozed(workspace)) return;

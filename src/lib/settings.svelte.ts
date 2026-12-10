@@ -38,6 +38,18 @@ type Stored = {
   pinnedSessions?: string[];
   /** 一輪跑完的提示音（預設開） */
   soundEnabled?: boolean;
+  /** 上次開著的分頁（重開程式還原，休眠狀態不 spawn） */
+  openTabs?: StoredTabEntry[];
+  /** 上次看的是第幾個分頁 */
+  activeTab?: number;
+};
+
+/** 分頁還原用：只記位置跟身分，內容重新接續 */
+export type StoredTabEntry = {
+  workspace: string;
+  sessionPath?: string | null;
+  sessionFile?: string | null;
+  title?: string | null;
 };
 
 /**
@@ -100,6 +112,11 @@ function readStored(): Stored {
     const storedTabs = Array.isArray(data.rightPaneTabs)
       ? data.rightPaneTabs.map(toStoredTab).filter((entry): entry is StoredTab => entry !== null)
       : [];
+    const storedOpenTabs = Array.isArray(data.openTabs)
+      ? data.openTabs
+          .map(toStoredTabEntry)
+          .filter((entry): entry is StoredTabEntry => entry !== null)
+      : [];
     const storedWorkspaces = Array.isArray(data.workspaces)
       ? data.workspaces
           .filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0)
@@ -133,6 +150,11 @@ function readStored(): Stored {
       rightPaneActive:
         typeof data.rightPaneActive === "number" && Number.isFinite(data.rightPaneActive)
           ? Math.max(0, Math.trunc(data.rightPaneActive))
+          : 0,
+      openTabs: storedOpenTabs,
+      activeTab:
+        typeof data.activeTab === "number" && Number.isFinite(data.activeTab)
+          ? Math.max(0, Math.trunc(data.activeTab))
           : 0,
       leftPaneWidth:
         typeof data.leftPaneWidth === "number" && Number.isFinite(data.leftPaneWidth)
@@ -181,6 +203,9 @@ class SettingsStore {
   workspaces = $state<string[]>([]);
   /** 一輪跑完要不要響提示音 */
   soundEnabled = $state(true);
+  /** 分頁還原：上次開著的分頁（休眠狀態，點到才 spawn） */
+  openTabs = $state<StoredTabEntry[]>([]);
+  activeTab = $state(0);
   model = $state<ModelRef | null>(null);
   thinkingLevel = $state<string>(DEFAULT_THINKING_LEVEL);
   leftPaneOpen = $state<boolean>(DEFAULT_LEFT_PANE_OPEN);
@@ -236,6 +261,8 @@ class SettingsStore {
     this.trustSnoozed = stored.trustSnoozed ?? [];
     this.pinnedSessions = stored.pinnedSessions ?? [];
     this.soundEnabled = stored.soundEnabled ?? true;
+    this.openTabs = Array.isArray(stored.openTabs) ? stored.openTabs : [];
+    this.activeTab = typeof stored.activeTab === "number" ? stored.activeTab : 0;
     // 舊設定裡的寫法（例如 `D:\\\\a\\\\b`）讀進來收一次就順手寫回去，
     // 不要讓它下次又被讀回來：同一顆資料夾換一種寫法，pi 的會話清單就對不上。
     if (stored.rawWorkspace && stored.rawWorkspace !== this.workspace) this.#persist();
@@ -404,6 +431,13 @@ class SettingsStore {
     this.#persist();
   }
 
+  /** 分頁被關／新增／換位置時記一下，下次開程式把分頁還回來 */
+  setOpenTabs(tabs: StoredTabEntry[], activeTab: number): void {
+    this.openTabs = tabs;
+    this.activeTab = activeTab;
+    this.#persist();
+  }
+
   /** 靜音開關（提示音） */
   toggleSound(enabled = !this.soundEnabled): void {
     if (this.soundEnabled === enabled) return;
@@ -431,6 +465,8 @@ class SettingsStore {
       rightPaneTabs: this.rightPaneTabs,
       rightPaneActive: this.rightPaneActive,
       soundEnabled: this.soundEnabled,
+      openTabs: this.openTabs.length > 0 ? this.openTabs : undefined,
+      activeTab: this.openTabs.length > 0 ? this.activeTab : undefined,
       leftPaneWidth: this.leftPaneWidth,
       rightPaneWidth: this.rightPaneWidth,
       trustSnoozed: this.trustSnoozed.length > 0 ? this.trustSnoozed : undefined,
@@ -442,6 +478,19 @@ class SettingsStore {
       /* 沒有 localStorage 就只活在這一次 */
     }
   }
+}
+
+/** 分頁還原用的一筆（壞資料就丟掉，不要讓它撑爆啟動） */
+function toStoredTabEntry(raw: unknown): StoredTabEntry | null {
+  if (!raw || typeof raw !== "object") return null;
+  const data = raw as Record<string, unknown>;
+  if (typeof data.workspace !== "string" || !data.workspace) return null;
+  return {
+    workspace: cleanWorkspacePath(data.workspace) || data.workspace,
+    sessionPath: typeof data.sessionPath === "string" ? data.sessionPath : null,
+    sessionFile: typeof data.sessionFile === "string" ? data.sessionFile : null,
+    title: typeof data.title === "string" ? data.title : null,
+  };
 }
 
 /** 夾在該側的可拖範圍內，四捨五入到整數 px */

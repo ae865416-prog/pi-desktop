@@ -543,6 +543,8 @@ export class RpcStore {
     try {
       this.sessions = await invoke<PiSession[]>("list_sessions", { workspace: cwd, limit: 200 });
       this.sessionsError = null;
+      // 清單一更新就把 pi 自己的標題同步回來（跑完一輪 pi 會生／改 title）
+      this.#syncTitleFromList();
     } catch (e) {
       this.sessionsError = e instanceof Error ? e.message : String(e);
     } finally {
@@ -606,12 +608,29 @@ export class RpcStore {
     }
   }
 
-  /** 接續某個會話檔：重跑 pi 並帶 `--session <path>`（pi 自己把歷史讀回來） */
+  /**
+   * 接續某個會話檔：重跑**這一顆** pi 並帶 `--session <path>`。
+   *
+   * 想「多估一個分頁」用 `sessions.openSessionIn()`（點左側會話列就是那個）。
+   */
   async openSession(path: string): Promise<void> {
     const cwd = this.cwd ?? settings.workspace;
     if (!cwd) return;
     await this.start(cwd, undefined, path);
     await this.loadSessions();
+  }
+
+  /**
+   * 把 pi 自己生/改過的標題同步回來（分頁標題會跟著跑完一輪而變）。
+   *
+   * pi 的 title 存在 jsonl 的頭幾行，只有 `list_sessions` 看得到；這裡只在「找得到
+   * 同一顆會話檔」時才覆寫，不要把使用者的分頁標題亂改。
+   */
+  #syncTitleFromList(): void {
+    const file = this.sessionFile ?? this.sessionPath;
+    if (!file) return;
+    const hit = this.sessions.find((entry) => entry.path === file);
+    if (hit?.title && hit.title !== this.sessionTitle) this.sessionTitle = hit.title;
   }
 
   /**
@@ -881,6 +900,8 @@ export class RpcStore {
    * 正在看的那顆不響也不亮綠：使用者就看著它收尾，不需要再被通知一次。
    */
   #markRunFinished(): void {
+    // pi 跑完才寫 title：順手把清單拉一次，分頁標題就跟著變（不 await，不塞住事件流）
+    void this.loadSessions().catch(() => {});
     if (isSessionViewed(this.key)) return;
     this.unread = true;
     void sound.playDone();
