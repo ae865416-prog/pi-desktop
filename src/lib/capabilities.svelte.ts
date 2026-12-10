@@ -249,6 +249,16 @@ class CapabilitiesStore {
     await this.load(workspace, true);
   }
 
+  /** 只重讀執行期快照（每輪跑完 gate 會重寫，不必整份能力重掃） */
+  async refreshRuntime(workspace: string | null = null): Promise<void> {
+    const snapshot = await invoke<RuntimeSnapshot | null>("read_runtime_tools").catch(() => null);
+    // 一樣就不換物件，免得工具頁每次跑完都重繪一次
+    if (JSON.stringify(snapshot) === JSON.stringify(this.runtime)) return;
+    this.runtime = snapshot;
+    // 每支工具的「執行期」旗標是 Rust 算的，要重拉清單才一致
+    if (snapshot) await this.load(workspace, true);
+  }
+
   async setSkillExposed(path: string, exposed: boolean, workspace: string | null): Promise<void> {
     // 樂觀更新：開關要馬上有反應，失敗再收回來
     this.#patchSkill(path, exposed);

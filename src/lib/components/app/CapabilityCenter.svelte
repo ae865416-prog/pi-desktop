@@ -42,6 +42,14 @@
     if (capabilities.centerOpen) void capabilities.load(workspace);
   });
 
+  // 每輪跑完 gate extension 會重寫 runtime 快照（`turn_end`），模型一停就補讀一次，
+  // 不然「執行期」徽章會停在面板打開那一刻的舊狀態
+  $effect(() => {
+    if (!capabilities.centerOpen) return;
+    if (rpc.streaming) return;
+    void capabilities.refreshRuntime(workspace);
+  });
+
   /** 重啟 pi：skills／extensions／mcp.json 沒有熱重載，只能整支重跑 */
   async function restartPi(): Promise<void> {
     const cwd = rpc.cwd;

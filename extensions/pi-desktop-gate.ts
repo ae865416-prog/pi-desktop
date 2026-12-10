@@ -160,6 +160,12 @@ export default function (pi: ExtensionAPI) {
     writeRuntimeTools();
   });
 
+  // 每輪結束再寫一次：工具集雖然只在啟動時定案，但 `active` 會隨 `setActiveTools`／
+  // 擴展中途註冊／開關切換而變。不每輪寫，GUI 就會一直看到啟動那一刻的舊狀態。
+  pi.on("turn_end", () => {
+    writeRuntimeTools();
+  });
+
   pi.on("tool_call", async (event, ctx) => {
     const tool = event.toolName;
     const tier = readTier();
