@@ -12,24 +12,33 @@
   import type { RpcStore } from "$lib/rpc.svelte.js";
   import { sessionStatus } from "$lib/sessionStatus.js";
   import { sessions } from "$lib/sessions.svelte.js";
-  import { settings, workspaceKey } from "$lib/settings.svelte.js";
+  import { settings } from "$lib/settings.svelte.js";
 
   const tabs = $derived(sessions.openSessions);
 
-  function baseName(path: string | null): string {
-    if (!path) return "未綁定工作區";
-    return path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
+  /** 分頁標題只留前面幾個字（完整文字放 title 提示） */
+  function clip(text: string, max = 12): string {
+    const flat = text.replace(/\s+/g, " ").trim();
+    return flat.length > max ? `${flat.slice(0, max)}…` : flat;
   }
 
-  /** 同一個工作區開了好幾顆時，尾巴補 #2 #3，不然分頁長得一模一樣 */
+  /**
+   * 分頁標題＝會話標題前幾個字（比工作區名直觀）；還沒對話的新會話用「新會話」，
+   * 撞名（例如兩個都還沒開始聊）才補 #2 #3。
+   */
   const labels = $derived.by(() => {
+    const base = new Map<string, string>();
+    for (const store of tabs) {
+      const title = store.sessionTitle?.trim();
+      base.set(store.key, title ? clip(title) : "新會話");
+    }
     const seen = new Map<string, number>();
     const out = new Map<string, string>();
     for (const store of tabs) {
-      const key = store.workspace ? workspaceKey(store.workspace) : "none";
-      const count = (seen.get(key) ?? 0) + 1;
-      seen.set(key, count);
-      out.set(store.key, `${baseName(store.workspace)}${count > 1 ? ` #${count}` : ""}`);
+      const name = base.get(store.key) ?? "新會話";
+      const count = (seen.get(name) ?? 0) + 1;
+      seen.set(name, count);
+      out.set(store.key, count > 1 ? `${name} #${count}` : name);
     }
     return out;
   });
@@ -60,7 +69,9 @@
           role="tab"
           aria-selected={store.key === sessions.activeId}
           class="flex min-w-0 items-center gap-1"
-          title={store.sessionFile ?? store.workspace ?? ""}
+          title={[store.sessionTitle, store.workspace, store.sessionFile ?? ""]
+            .filter(Boolean)
+            .join("\n")}
           onclick={() => activate(store)}
         >
           <StatusDot status={sessionStatus(store)} size={7} />

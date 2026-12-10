@@ -301,6 +301,8 @@ export class RpcStore {
   trustCheckedFor = $state<string | null>(null);
   /** pi 自己回報的會話檔路徑（`get_state.sessionFile`）：`/reload` 要靠它接續 */
   sessionFile = $state<string | null>(null);
+  /** 這顆會話的標題（分頁列用）：接續舊會話就沿用它的 title，新會話拿第一句訊息 */
+  sessionTitle = $state<string | null>(null);
   /** 第幾輪（使用者送出第幾次） */
   turn = $state(0);
   /** 這一輪的第幾個動作（助理訊息 + 工具呼叫） */
@@ -499,6 +501,11 @@ export class RpcStore {
       this.cwd = cleanWorkspacePath(info.cwd) || info.cwd;
       this.tier = info.tier;
       this.sessionPath = session ?? null;
+      // 接續舊會話：先拿清單裡的 title（分頁列要顯示的是「會話標題」不是路徑）
+      if (session) {
+        const known = this.sessions.find((entry) => entry.path === session);
+        if (known?.title) this.sessionTitle = known.title;
+      }
       await this.request("get_state");
       // 這時 sessionFile 才真的有了：把實際套用的那一段記在「這個會話」名下
       const appliedKey = tierKey(this.sessionFile ?? this.sessionPath, this.cwd);
@@ -937,6 +944,8 @@ export class RpcStore {
     this.items = [];
     this.contextUsage = null;
     this.sessionId = null;
+    // 新會話＝新標題（新對話還沒內容，分頁就先用預設「新會話」）
+    this.sessionTitle = null;
     this.error = null;
     // 新會話＝新統計（時間類的東西 pi 不會回報，只能自己歸零重算）
     this.modelMs = 0;
@@ -1258,6 +1267,11 @@ export class RpcStore {
   }
 
   #pushUser(text: string, images: number, optimistic = false): void {
+    // 新會話的第一句就是它的標題（分頁列用）；之後 pi 自己的 title 會從同一句生成
+    if (this.sessionTitle === null) {
+      const firstLine = text.split("\n").find((line) => line.trim().length > 0) ?? text;
+      this.sessionTitle = firstLine.trim().slice(0, 40) || null;
+    }
     // pi 回報的同一則 → 就地補正（`/指令` 展開後的文字以 pi 為準），不要長出第二顆泡泡。
     // 用最先插入的那顆（FIFO）：串流中又送一則時，pi 也是先回報先送的那則。
     if (!optimistic) {

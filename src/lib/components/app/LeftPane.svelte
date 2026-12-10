@@ -28,6 +28,7 @@
   import { capabilities } from "$lib/capabilities.svelte.js";
   import { gitChanges } from "$lib/gitChanges.svelte.js";
   import WorkspaceTree from "$lib/components/app/WorkspaceTree.svelte";
+  import { sessions } from "$lib/sessions.svelte.js";
   import { rpc, type PiSession } from "$lib/rpc.svelte.js";
   import { MAX_LEFT_PANE_WIDTH, MIN_LEFT_PANE_WIDTH, settings } from "$lib/settings.svelte.js";
   import { viewport } from "$lib/viewport.svelte.js";
@@ -299,12 +300,13 @@
     }
   }
 
-  /** 接續舊會話：pi 會自己把歷史讀回來 */
-  async function resumeSession(path: string): Promise<void> {
+  /** 接續舊會話：**開一顆新的 pi 並估一個分頁**（不再把手上這顆重開） */
+  async function resumeSession(session: PiSession): Promise<void> {
     if (!workspace || busy) return;
     busy = true;
     try {
-      await rpc.openSession(path);
+      await sessions.openSessionIn(workspace, session.path, session.title);
+      await rpc.loadSessions();
     } catch {
       /* rpc.error 已經有訊息 */
     } finally {
@@ -585,7 +587,7 @@
                       title={`${session.path}\n${session.cwd}`}
                       disabled={busy}
                       onclick={() =>
-                        selectMode ? togglePicked(session.path) : void resumeSession(session.path)}
+                        selectMode ? togglePicked(session.path) : void resumeSession(session)}
                     >
                       <span class="truncate">{session.title || session.id.slice(0, 8)}</span>
                       <span class="ml-auto shrink-0 text-[10px] opacity-70">

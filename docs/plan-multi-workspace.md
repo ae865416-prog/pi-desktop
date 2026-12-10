@@ -193,7 +193,22 @@ activeSessionId: string | null
    `npm run build` 綠；`npx tauri build --no-bundle` 的 release exe 跑起來後真的又
    spawn 了一顆 `pi.exe`（＝前端 boot 完、還原工作區、接上 RPC）。
 
-## 四、驗收條件（抄自風的需求，不要偷減）
+## 四、風後來補的兩個要求（六期之後落地）
+
+1. **點既有會話＝開一顆新的 pi 並估一個分頁**（不是把手上這顆重開）。
+   `sessions.openSessionIn(workspace, sessionPath, title)`：
+   - 已經開著同一個會話檔（`sessionFile` 或 `sessionPath` 對得上）→ 只切回那顆分頁，不重開；
+     不然連點兩下就會兩顆 pi 同時寫同一份 jsonl。
+   - 否則向 `openNewIn` 要一顆（空殼優先）再 `start(workspace, tier, sessionPath)`。
+   - LeftPane 的會話列、WorkspaceTree 下層的會話都走這支。
+2. **分頁標題＝會話標題前幾個字**（12 字，超過加 `…`），未對話的新會話用「新會話」，
+   撞名才補 `#2`。標題來源：`RpcStore.sessionTitle`（接續舊會話就從清單抓 title；
+   新會話在第一句訊息送出時取那一句；`newSession()` 清回 null）。
+
+實機驗：點兩個舊會話 → 兩顆 pi、兩個分頁帶各自標題；再點回第一個 → 不新增進程、只切分頁；
+`+` → 分頁「新會話」，一送訊息就變成那句的前 12 字。
+
+## 五、驗收條件（抄自風的需求，不要偷減）
 
 - 兩個以上會話同時跑，訊息與右側變更清單互不干擾、各自累積。
 - 關分頁 → 該 `pi` 子進程真的死掉（工作管理員看不到）；上限 6 個。

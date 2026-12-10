@@ -98,14 +98,13 @@
     }
   }
 
-  /** 別顆工作區的會話：切過去＋接續（接續失敗就吞掉，rpc.error 會顯示） */
+  /** 別顆工作區的會話：切過去＋開一個新分頁接續（已開著就切回那顆） */
   async function resumeIn(workspace: string, session: PiSession): Promise<void> {
     if (busyKey) return;
     busyKey = workspace;
     try {
       settings.setWorkspace(workspace);
-      sessions.openWorkspace(workspace);
-      await rpc.openSession(session.path);
+      await sessions.openSessionIn(workspace, session.path, session.title);
       await workspaceSessions.load(workspace, true);
     } catch {
       /* rpc.error 已經有訊息 */

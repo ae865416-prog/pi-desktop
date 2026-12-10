@@ -74,6 +74,32 @@ class SessionsStore {
   }
 
   /**
+   * 點一個既有會話：**開一顆新的 pi 並估一個分頁**（第 7 期）。
+   *
+   * 已經開著同一個會話檔（不管是接續遺留的 path 還是 pi 回報的 sessionFile）就切回
+   * 那顆分頁，不重開——不然連點兩下會多出兩顆 pi 同時寫同一份 jsonl。
+   */
+  async openSessionIn(
+    workspace: string,
+    sessionPath: string,
+    title?: string | null,
+  ): Promise<RpcStore | null> {
+    const normalized = cleanWorkspacePath(workspace) || workspace;
+    const existing = this.all.find(
+      (store) => store.sessionFile === sessionPath || store.sessionPath === sessionPath,
+    );
+    if (existing) {
+      this.activate(existing.key);
+      settings.setWorkspace(existing.workspace ?? normalized);
+      return existing;
+    }
+    const store = this.openNewIn(normalized);
+    if (title) store.sessionTitle = title;
+    await store.start(normalized, undefined, sessionPath);
+    return store;
+  }
+
+  /**
    * `+` 用：在這個工作區再開一顆會話（第 4 期分頁的前提）。
    *
    * 已經在跑的那顆不動（它是一個分頁），另外給一顆新的；只有「還沒開過的空殼」
