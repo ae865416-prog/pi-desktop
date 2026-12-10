@@ -11,7 +11,8 @@
 import { invoke } from "@tauri-apps/api/core";
 
 import { patchStat } from "$lib/diff.js";
-import { rpc } from "$lib/rpc.svelte.js";
+import { activeSession, proxyFor } from "$lib/active.js";
+import type { RpcStore } from "$lib/rpcSession.svelte.js";
 import { settings } from "$lib/settings.svelte.js";
 
 export type OpKind = "read" | "write" | "edit";
@@ -94,7 +95,14 @@ function byteSize(text: string | undefined): number {
   return text ? text.length : 0;
 }
 
-class OperationsStore {
+export class OperationsStore {
+  /** 這顆會話自己的 runtime（items／cwd 都從它拿） */
+  readonly owner: RpcStore;
+
+  constructor(owner: RpcStore) {
+    this.owner = owner;
+  }
+
   /**
    * 磁碟上已經不存在的檔（本輪刪掉或改名），鍵是 agent 給的原始路徑。
    *
@@ -110,7 +118,7 @@ class OperationsStore {
   /** 每一次操作一列，新的在上面 */
   get all(): Operation[] {
     const out: Operation[] = [];
-    for (const item of rpc.items) {
+    for (const item of this.owner.items) {
       if (item.role !== "tool") continue;
       const toolName = item.toolName ?? "";
       const patch = item.toolDetails?.patch;
@@ -261,7 +269,7 @@ class OperationsStore {
    * 兩者分出來才不會把「先建後刪」誤標成 D。
    */
   async refreshDiskState(): Promise<void> {
-    const workspace = rpc.cwd ?? settings.workspace;
+    const workspace = this.owner.cwd ?? settings.workspace;
     const paths = [...new Set(this.all.filter((op) => op.kind !== "read").map((op) => op.path))];
     if (!workspace || paths.length === 0) {
       this.#diskVersion += 1;
@@ -384,7 +392,11 @@ function fullAddPatch(path: string, text: string): string {
   ].join("\n");
 }
 
-export const operations = new OperationsStore();
+/** 目前 active 會話的操作紀錄（切分頁不會互蓋）。 */
+export const operations: OperationsStore = proxyFor<OperationsStore>(
+  {},
+  () => activeSession()?.operations ?? null,
+);
 
 /** 清單上一列的顏色代號（編輯 amber、讀取 green、寫入 blue） */
 export const OP_TONE: Record<OpKind, { label: string; text: string; dot: string }> = {

@@ -109,6 +109,32 @@ activeSessionId: string | null
   只有 `sessionId === activeSessionId` 時才同步 `rpc.items`（避免無謂重繪）。
 - `changes.svelte.ts` 目前是單一清單，要改成 per-session（key 一樣是 sessionId）。
 
+### 第 2 期實際作法（跟上面草案不完全一樣，以這為準）
+
+元件一律**不改 import**：`rpc`／`operations`／`changes`／`composer` 還是同名 facade，
+只是讀寫都轉到「active 那一顆會話」。
+
+- `rpcSession.svelte.ts`（原 `rpc.svelte.ts` 整份搬過去）：`class RpcStore` 本身
+  就是一顆會話，constructor 收 `key`（＝ Rust 的 sessionId）＋`workspace`，
+  並在裡面 `new OperationsStore(this)`／`new ChangesStore(this)`／`composer`。
+  自己的 items／streaming／pending／統計／兩顆計時器本來就是實例欄位，
+  同時跑兩顆互不干擾。
+- `sessions.svelte.ts`：`#runtimes = $state(new Map())`、`order`、`activeId`；
+  `openWorkspace(cwd)` 找同工作區（或尚未綁定的空殼）再啟動、`activate(key)`、
+  `close(key)`（收進程再移除，一顆不剩就補空殼，維持 active 永不為 null）。
+  建構時先擺一顆空殼：元件的第一次渲染就會讀 `rpc.items`，active 不能是 null。
+- `active.ts`：零 runtime import 的插槽（`bindActiveSession`／`activeSession`／
+  `proxyFor`）。這是為了避開 ESM 迴圈：facade 要拿 active，`sessions` 又要 import
+  各 store 的 class。`proxyFor` 做的就三件：讀轉到 active、寫寫回 active、函式自動
+  bind 到那一顆（不然 `this` 會是 proxy）。
+- `rpc.svelte.ts`：只剩 facade＋`export * from "./rpcSession.svelte.js"`（型別全部照舊），
+  外加一個 override：`start(cwd, …)`＝`sessions.openWorkspace(cwd)` 後再叫那一顆的
+  `start`（「換工作區」在 UI 上就是換一顆會話）。
+- 命令全部帶 `sessionId`；事件只聽 `rpc://session-*` 並按 `payload.sessionId` 過濾，
+  舊的裸 payload 事件前端已不再聽（Rust 端 legacy 路徑留給舊介面）。
+- 開發期在 `rpc.svelte.ts` 尾部掛 `window.__pi = { rpc, sessions }`（`import.meta.env.DEV`
+  才會有），CDP 驗收直接看每顆會話的 pid／items／changes／draft。
+
 ### UI 三處
 
 1. `LeftPane.svelte`：`{#each workspaces}` → 父節點（名稱＋hover 完整路徑＋`+`＋`...`
@@ -131,8 +157,11 @@ activeSessionId: string | null
 1. **Rust 進程池** ✅ `RpcPool`＋`rpc_open_session`／`rpc_close_session`／`rpc_pool_status`＋
    事件帶 sessionId＋每 session gate 檔＋`MAX_SESSIONS`；舊命令轉呼叫，現有前端不動也能跑。
    測試：池滿拒絕、沒指名且多顆要報錯、gate 檔不撞名、payload 帶 id、**兩顆 pi 真的同時跑**。
-2. **前端分層**：新增 `sessions.svelte.ts`，`rpc.svelte.ts` 改成 active 會話的 view model；
-   `changes` per-session。先在「1 個會話」情境下確認行為與現在一模一樣（回歸點）。
+2. **前端分層** ✅ `sessions.svelte.ts`＋`active.ts`（插槽）＋`rpc.svelte.ts` 只剩
+   facade；`operations`／`changes`／`composer` 都變成一顆會話一份、對外同名 facade。
+   CDP 實機驗收：兩顆會話同時跑（pid 22212／15888）、各自拿到自己的 pi sessionId、
+   inactive 那顆的 `get_state` 不會污染 active、`s1.changes.open=true` 不影響 `s2`、
+   關掉 s2 後該 pid 真的消失且 pool 只剩 s1；1 顆會話時畫面跟改動前一模一樣。
 3. **多工作區**：`settings.workspaces` 持久化、LeftPane 樹狀、`+` 開新會話、
    `...` 移除工作區／檔案總管。舊的 `settings.workspace` 讀進來時自動升級成
    `workspaces[0]`。

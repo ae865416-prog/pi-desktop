@@ -13,8 +13,9 @@
  */
 import { invoke } from "@tauri-apps/api/core";
 import { parseUnifiedPatch, type DiffSides } from "$lib/diff.js";
-import { operations, type DocEntry, type FileCategory, type FileStatus } from "$lib/operations.svelte.js";
-import { rpc } from "$lib/rpc.svelte.js";
+import { activeSession, proxyFor } from "$lib/active.js";
+import type { DocEntry, FileCategory, FileStatus } from "$lib/operations.svelte.js";
+import type { RpcStore } from "$lib/rpcSession.svelte.js";
 import { MAX_RIGHT_PANE_WIDTH, MIN_RIGHT_PANE_WIDTH, settings } from "$lib/settings.svelte.js";
 import { friendlyFileError } from "$lib/workspacePath.js";
 
@@ -76,7 +77,19 @@ function messageOf(reason: unknown): string {
   return reason instanceof Error ? reason.message : String(reason);
 }
 
-class ChangesStore {
+export class ChangesStore {
+  /** 這顆會話自己的 runtime（items／cwd 都從它拿） */
+  readonly owner: RpcStore;
+
+  constructor(owner: RpcStore) {
+    this.owner = owner;
+  }
+
+  /** 這個會話交付的檔案（推導自 `operations.documents`） */
+  get operations() {
+    return this.owner.operations;
+  }
+
   /** 清單（狀態 1）：檢視器關著 */
   open = $state(false);
   /** 正在看哪個檔（工作區相對路徑） */
@@ -93,19 +106,19 @@ class ChangesStore {
 
   /** 整輪交付的檔案：文檔堆 ＋ 程式碼堆（鍵盤上下切換也照這個順序） */
   get files(): DocEntry[] {
-    return [...operations.docFiles, ...operations.codeFiles];
+    return [...this.operations.docFiles, ...this.operations.codeFiles];
   }
 
   get docs(): DocEntry[] {
-    return operations.docFiles;
+    return this.operations.docFiles;
   }
 
   get code(): DocEntry[] {
-    return operations.codeFiles;
+    return this.operations.codeFiles;
   }
 
   get totals(): { files: number; added: number; removed: number } {
-    return operations.docTotals;
+    return this.operations.docTotals;
   }
 
   /** 目前選中的那一筆（清單可能被清掉，所以每次重找） */
@@ -171,7 +184,7 @@ class ChangesStore {
 
   /** 內文 ＋ patch 一起抓；哪一邊失敗都不影響另一邊 */
   async #load(path: string): Promise<void> {
-    const workspace = rpc.cwd ?? settings.workspace;
+    const workspace = this.owner.cwd ?? settings.workspace;
     if (!workspace) {
       this.payloads[path] = {
         ...emptyLoaded(),
@@ -196,7 +209,7 @@ class ChangesStore {
     } else {
       // 讀不到就是磁碟上沒這個檔（本輪刪掉或改名）：記起來，清單才不會一直卡在「未載入」
       next.error = friendlyFileError(messageOf(fileResult.reason));
-      operations.markMissing(path);
+      this.operations.markMissing(path);
     }
 
     if (diffResult.status === "fulfilled") {
@@ -204,10 +217,10 @@ class ChangesStore {
       if (patch.trim()) {
         next.diff = { path, patch, sides: parseUnifiedPatch(patch) };
         // 檔案讀不到但 git 給了 patch（含刪除 patch）→ 這是「本來就有、被這一輪刪掉」的檔
-        if (next.text === null) operations.markDeleted(path);
+        if (next.text === null) this.operations.markDeleted(path);
       } else {
         // 工作區對 HEAD 沒差異（通常＝這輪的變更已經 commit 完）→ 退回本會話自己的紀錄
-        const fallback = operations.sessionPatch(path, next.text);
+        const fallback = this.operations.sessionPatch(path, next.text);
         if (fallback) {
           next.diff = { path, patch: fallback.patch, sides: parseUnifiedPatch(fallback.patch) };
           next.diffNote = fallback.note;
@@ -247,4 +260,8 @@ export function smartMode(category: FileCategory, status: FileStatus): ViewMode 
   return category === "code" && status === "modified" ? "diff" : "clean";
 }
 
-export const changes = new ChangesStore();
+/** 目前 active 會話的變更檢視器（切分頁不會互蓋）。 */
+export const changes: ChangesStore = proxyFor<ChangesStore>(
+  {},
+  () => activeSession()?.changes ?? null,
+);

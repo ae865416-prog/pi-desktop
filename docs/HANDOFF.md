@@ -2,7 +2,11 @@
 
 ## 現在狀態
 
-- **多工作區並行：第 1 期（Rust 進程池）完成**。`src-tauri/src/rpc.rs` 由「全域一顆 `Option<RpcSession>`」改成 `RpcPool(HashMap<String, SessionRuntime>)`，新命令 `rpc_open_session`／`rpc_close_session`／`rpc_pool_status`，`MAX_SESSIONS = 6`；事件多一組帶 `sessionId` 的 `rpc://session-record|stderr|exit`，舊的裸 payload 事件只由 legacy 會話發（前端第 2 期改完就拔）。每顆進程有自己的 gate 檔 `<app config>/gates/<id>-<hash8>.json`，`rpc_set_tier` 改成可指定會話（不指名＝全部＋舊 `gate.json`，行為跟以前一樣）。`cargo test` 75 passed（含 `two_pi_instances_run_side_by_side`，是真的開兩顆 pi 證明 multi-instance 可行）。舊命令全部轉呼叫，現有前端不動照樣能跑。
+- **多工作區並行：第 1＋2 期完成（Rust 進程池＋前端分層）**。
+  - 後端：`RpcPool(HashMap<String, SessionRuntime>)` 取代全域單顆；`rpc_open_session`／`rpc_close_session`／`rpc_pool_status`，`MAX_SESSIONS = 6`；事件改成帶 `sessionId` 的 `rpc://session-record|stderr|exit`（舊裸 payload 只剩 legacy 會話在發）；每顆進程自己的 gate 檔 `<app config>/gates/<id>-<hash8>.json`。
+  - 前端：原 `rpc.svelte.ts` 整份搬成 `rpcSession.svelte.ts` 的 `class RpcStore`（**一顆會話一個實例**，items／統計／兩顆計時器／operations／changes／composer 都是實例欄位）；新增 `sessions.svelte.ts`（`Map`＋`activeId`＋`order`，`openWorkspace`／`activate`／`close`）與 `active.ts`（零 import 插槽，`bindActiveSession`／`proxyFor`）；`rpc`／`operations`／`changes`／`composer` 四個 facade 同名不動，讀寫都轉到 active 那一顆，所以幾十個元件的 import 一行都沒改。
+  - 驗證：`cargo test` 75 passed、`svelte-check` 0 errors、`npm run build` 綠；CDP 實機同時跑兩顆（pid 22212／15888）各自拿到自己的 pi sessionId、inactive 那顆 `get_state` 不污染 active、`s1.changes.open=true` 不影響 s2、關掉 s2 後該 pid 從工作管理員消失且 pool 只剩 s1、1 顆時畫面跟從前一模一樣。
+  - 開發期有 `window.__pi = { rpc, sessions }`（只 `import.meta.env.DEV`），CDP 驗收直接看每顆會話的狀態。
 - 全程在分支 `feat/multi-workspace`，做完驗收 OK 才合回 `main`。
 - **對話區多媒體互動＋視覺微調已完成並 CDP 實機驗收**：貼圖／拖入的圖只進「待發送縮圖列」不進打字框（送出時才把 `@路徑` 接在訊息尾巴），氣泡裡的長路徑會被 `stripImagePaths()` 拔掉（只貼圖則整川氣泡不出），agent 訊息裡的 `tmp/x.png` 或絕對路徑會經 `media.confirmed()` 確認存在後也畫縮圖，縮圖與燈箱大圖都有專屬右鍵選單（`ImageContextMenu.svelte`）。
 - 多媒體的關鍵決定：① `tauri.conf.json` 開 `app.security.assetProtocol`（`enable: true`、`scope: ["**"]`），前端一律走 `media.src()`。② 貼圖落地是新 Rust 命令 `save_pasted_image`（`files.rs`），工作區在就寫 `<workspace>/tmp/`。③ 使用者訊息靠 `imagePathsInText()`（只認 `@路徑` 與整行絕對路徑），agent 訊息靠 `imagePathsInAgentText()`（多認反引號內的相對路徑，**畫之前先問存在性**）。④ 燈箱是「緊貼圖片的置中卡片」：檔名列 → 圖 → 膠囊工具列全部 `gap-3` 相鄰，圖 `max-h-[calc(100vh-140px)] max-w-[90vw]`（不要改回釘螢幕邊角，4K 150% 下會被拉開 500px 黑邊）。
@@ -19,7 +23,8 @@
 
 ## 下一步
 
-- **第 2 期：前端分層**（`docs/plan-multi-workspace.md` 分期 2）。新增 `sessions.svelte.ts`，`rpc.svelte.ts` 改成「目前 active 會話的 view model」，`changes.svelte.ts` 改成 per-session；`rpc.start` 改叫 `rpc_open_session(sessionId, cwd, …)`、事件改聽 `rpc://session-*`。回歸點＝「只有 1 個會話時行為跟現在一模一樣」。
+- **第 3 期：多工作區**（`docs/plan-multi-workspace.md` 分期 3）。`settings.workspaces` 持久化、LeftPane 改成「工作區父節點＋子會話」樹、`+` 新會話、`...` 移除工作區與檔案總管；舊 `settings.workspace` 讀進來時升級成 `workspaces[0]`。
+- 第 4 期（條件式分頁）要用的都備好了：`sessions.order`／`sessions.activate(key)`／`sessions.close(key)`／`rpc_pool_status`。
 - **人手驗一次原生拖曳**：拖 `.png`／`.mp4` 進視窗看虛線遮罩、放開後縮圖列；拖一般檔案只該插 `@路徑`。
 - **`runtime-tools.json` 只在 pi 進程啟動與每輪 `turn_end` 時寫**：從 GUI 按「重啟」或跑完一輪會更新，TUI 那邊不掛 gate 就不會寫，所以工具頁可能顯示舊快照（頁面上有寫快照時間）。
 - **工作區沒綁定時 pi 不會啟動** → 快照不會刷新，工具頁的「執行期」標記可能全是舊的。
@@ -37,5 +42,5 @@
 
 - 決策：`docs/adr/`；能力中心原始需求與盤點：`docs/plan-capability-center.md`；多媒體規格：`docs/plan-media-dragdrop.md`；**多工作區並行架構（最終項目）：`docs/plan-multi-workspace.md`**。
 - 驗收腳本：`scripts/check-models.mjs [level]`、`scripts/check-gate.mjs readonly|confirm|full "<prompt>"`；探針：`scripts/README.md`。暫存、截圖、log 一律丟 `tmp/`。
-- 實機驗證走 CDP：`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222 npx tauri dev`（直接跑 exe 不生效），`/json/list` 取 target 後 `Page.captureScreenshot` 看畫面、`Runtime.evaluate` 打 invoke 驗命令。
+- 實機驗證走 CDP：`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222 npx tauri dev`（直接跑 exe 不生效），`node scripts/cdp.mjs '<js>'` 跑 `Runtime.evaluate`；前端狀態直接看 `window.__pi`（`sessions.all` 每顆的 key／workspace／running／pid／items、`sessions.activeId`）。
 - 正式版 exe：`npx tauri build --no-bundle`（產物 `src-tauri/target/release/pi-desktop.exe`）。
