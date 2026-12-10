@@ -7,6 +7,8 @@
  */
 import { proxyFor } from "$lib/active.js";
 import { sessions } from "$lib/sessions.svelte.js";
+import { settings } from "$lib/settings.svelte.js";
+import { workspaceSessions } from "$lib/workspaceSessions.svelte.js";
 import type { RpcStore } from "$lib/rpcSession.svelte.js";
 import type { Tier } from "$lib/tiers.js";
 
@@ -29,5 +31,10 @@ export const rpc: RpcStore = proxyFor<RpcStore>({
 // 開發期除錯窗口：CDP 驗收（HANDOFF 那套）直接看每顆會話的狀態。
 // 正式建置 `import.meta.env.DEV` 是 false，整段會被 tree-shake 掉。
 if (import.meta.env.DEV) {
-  (window as unknown as Record<string, unknown>).__pi = { rpc, sessions };
+  (window as unknown as Record<string, unknown>).__pi = {
+    rpc,
+    sessions,
+    settings,
+    workspaceSessions,
+  };
 }

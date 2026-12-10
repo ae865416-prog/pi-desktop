@@ -23,8 +23,8 @@
 
 ## 下一步
 
-- **第 3 期：多工作區**（`docs/plan-multi-workspace.md` 分期 3）。`settings.workspaces` 持久化、LeftPane 改成「工作區父節點＋子會話」樹、`+` 新會話、`...` 移除工作區與檔案總管；舊 `settings.workspace` 讀進來時升級成 `workspaces[0]`。
-- 第 4 期（條件式分頁）要用的都備好了：`sessions.order`／`sessions.activate(key)`／`sessions.close(key)`／`rpc_pool_status`。
+- **第 3 期完成**：左欄是工作區樹（`WorkspaceTree.svelte`），`settings.workspaces` 持久化、舊的 `workspace` 讀進來自動升級成清單；`+`／`...` 都在節點上，移除工作區會連同它那顆 pi 一起收掉；非使用中的工作區只列前 8 筆會話（快捷選點）。
+- **下一期：第 4 期條件式分頁**（`docs/plan-multi-workspace.md` 分期 4）：`sessions.all.length >= 2` 才畫 `SessionTabs`，✕＝`sessions.close(key)`，關到剩 1 個自動收起來；需要的 `sessions.order`／`activate`／`close`／`rpc_pool_status` 都在了。
 - **人手驗一次原生拖曳**：拖 `.png`／`.mp4` 進視窗看虛線遮罩、放開後縮圖列；拖一般檔案只該插 `@路徑`。
 - **`runtime-tools.json` 只在 pi 進程啟動與每輪 `turn_end` 時寫**：從 GUI 按「重啟」或跑完一輪會更新，TUI 那邊不掛 gate 就不會寫，所以工具頁可能顯示舊快照（頁面上有寫快照時間）。
 - **工作區沒綁定時 pi 不會啟動** → 快照不會刷新，工具頁的「執行期」標記可能全是舊的。

@@ -162,9 +162,14 @@ activeSessionId: string | null
    CDP 實機驗收：兩顆會話同時跑（pid 22212／15888）、各自拿到自己的 pi sessionId、
    inactive 那顆的 `get_state` 不會污染 active、`s1.changes.open=true` 不影響 `s2`、
    關掉 s2 後該 pid 真的消失且 pool 只剩 s1；1 顆會話時畫面跟改動前一模一樣。
-3. **多工作區**：`settings.workspaces` 持久化、LeftPane 樹狀、`+` 開新會話、
-   `...` 移除工作區／檔案總管。舊的 `settings.workspace` 讀進來時自動升級成
-   `workspaces[0]`。
+3. **多工作區** ✅ `settings.workspaces` 持久化（舊的 `workspace` 讀進來就升級成
+   `[workspace]`，實測清掉欄位重載後有還原）；新增 `WorkspaceTree.svelte`（一顆工作區
+   一個節點：展開／收起、`+` 開或重開會話、`...` 切換／開新會話／在檔案總管顯示／
+   重新整理／從左欄移除）；新增 `workspaceSessions.svelte.ts` 按工作區快取會話清單。
+   收合使用中那顆時，下面的會話卡也一起收（`bind:activeCollapsed`）。
+   移除工作區會把那顆還活著的 pi 一起收掉，不留下看不見的背景進程。
+   實機驗：兩顆工作區同時跑（pid 5692／3352）、切換後 active 跟著換、
+   移除後那顆 pid 消失且 `workspaces` 只剩一筆、舊設定自動升級。
 4. **條件式分頁**：`openSessions >= 2` 才顯示；✕ 關閉＝`rpc_close_session`；
    關到剩 1 個自動收起來。
 5. **狀態圈圈＋提示音**：狀態機、`StatusDot`、`sound.svelte.ts`、靜音開關。
