@@ -14,11 +14,11 @@
   import { Button } from "$lib/components/ui/button/index.js";
   import * as Select from "$lib/components/ui/select/index.js";
   import PopoverPanel from "$lib/components/app/PopoverPanel.svelte";
-  import ImageThumb from "$lib/components/app/ImageThumb.svelte";
+  import AttachmentGrid from "$lib/components/app/AttachmentGrid.svelte";
   import CapabilityPopover from "$lib/components/app/capabilities/CapabilityPopover.svelte";
   import { rpc, type SlashCommand, type Tier } from "$lib/rpc.svelte.js";
   import { composer } from "$lib/composer.svelte.js";
-  import { isImagePath, media } from "$lib/media.svelte.js";
+  import { isPreviewablePath, media } from "$lib/media.svelte.js";
   import { nativePath } from "$lib/workspacePath.js";
   import { settings } from "$lib/settings.svelte.js";
   import { toasts } from "$lib/toast.svelte.js";
@@ -124,8 +124,8 @@
   function acceptPaths(raw: string[]): void {
     const paths = raw.map((path) => nativePath(path)).filter((path) => path.length > 0);
     if (paths.length === 0) return;
-    const images = paths.filter(isImagePath);
-    const files = paths.filter((path) => !isImagePath(path));
+    const images = paths.filter(isPreviewablePath);
+    const files = paths.filter((path) => !isPreviewablePath(path));
     if (files.length > 0) composer.attach(files);
     if (images.length > 0) {
       composer.addImages(images);
@@ -541,17 +541,14 @@
       </div>
     {/if}
 
-    <!-- 待發送的圖片：可移除的縮圖預覽列（拖曳與 Ctrl+V 都會進來） -->
+    <!-- 待發送的附件：可移除的縮圖預覽列（拖曳與 Ctrl+V 都會進來） -->
     {#if composer.images.length}
-      <div class="flex flex-wrap gap-2 px-3 pt-3">
-        {#each composer.images as image (image)}
-          <ImageThumb
-            path={image}
-            removable
-            imgClass="h-16 w-24"
-            onremove={(path) => composer.removeImage(path)}
-          />
-        {/each}
+      <div class="px-3 pt-3">
+        <AttachmentGrid
+          paths={composer.images}
+          removable
+          onremove={(path) => composer.removeImage(path)}
+        />
       </div>
     {/if}
 

@@ -25,16 +25,29 @@
   let {
     path,
     viewable = true,
+    mode = "image",
     children,
-  }: { path: string; viewable?: boolean; children: Snippet } = $props();
+  }: {
+    path: string;
+    /** 燈箱大圖自己已經是最大了，不用再一顆「檢視大圖」 */
+    viewable?: boolean;
+    /** `image` 引用回待發送圖片；`file` 當一般附件插 `@路徑` */
+    mode?: "image" | "file";
+    children: Snippet;
+  } = $props();
 
   const revealLabel = isMac() ? "在 Finder 中顯示" : "在檔案總管中顯示";
 
-  /** 重新丟回輸入框的待發送區（並把游標帶過去，使用者才知道東西進來了） */
+  /** 重新丟回輸入框（圖片進待發送區，其他檔案插 `@路徑`） */
   function requote(): void {
-    composer.addImages([nativePath(path)]);
+    if (mode === "image") {
+      composer.addImages([nativePath(path)]);
+      toasts.show("已加回待發送圖片，送出時會一起給 agent");
+    } else {
+      composer.attach([nativePath(path)]);
+      toasts.show("已插入 @路徑");
+    }
     composer.fillTick += 1;
-    toasts.show("已加回待發送圖片，送出時會一起給 agent");
   }
 </script>
 

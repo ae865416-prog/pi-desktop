@@ -15,20 +15,46 @@ import { nativePath, normalizePath, toWindowsPath, workspaceRoot } from "$lib/wo
 
 /** 支援縮圖的副檔名（`.svg` 排除：`asset://` 會當成圖片但 `<img>` 對它的縮放很怪） */
 const IMAGE_EXT = /\.(png|jpe?g|webp|gif|bmp|avif|ico)$/i;
+/** 可以抓第一格當縮圖的影片 */
+const VIDEO_EXT = /\.(mp4|webm|mov|m4v)$/i;
+/** 畫成「檔案卡」的文件與壓縮檔（程式碼／設定檔不列：一條 `@src/app.ts` 不該變成一張卡） */
+const FILE_EXT = /\.(pdf|docx?|xlsx?|pptx?|odt|ods|odp|rtf|csv|zip|7z|rar|tar|gz)$/i;
 
-/** 訊息裡的 `@路徑`：只在 `@` 後面認到第一個圖片副檔名為止，不吃後面的字 */
-const AT_IMAGE = /@([^\n@]*?\.(?:png|jpe?g|webp|gif|bmp|avif|ico))/gi;
+/** 訊息裡會畫成卡片的副檔名（三種寫法共用同一條） */
+const MEDIA_ALT = "png|jpe?g|webp|gif|bmp|avif|ico|mp4|webm|mov|m4v|pdf|docx?|xlsx?|pptx?|odt|ods|odp|rtf|csv|zip|7z|rar|tar|gz";
+
+/** 訊息裡的 `@路徑`：只在 `@` 後面認到第一個可預覽副檔名為止，不吃後面的字 */
+const AT_MEDIA = new RegExp(`@([^\\n@]*?\\.(?:${MEDIA_ALT}))`, "gi");
 /** 整行只有一條絕對路徑（使用者自己打的路徑，沒有 `@`） */
-const BARE_IMAGE = /^\s*((?:[A-Za-z]:[\\/]|\/\/|\/)[^\n]*?\.(?:png|jpe?g|webp|gif|bmp|avif|ico))\s*$/i;
+const BARE_MEDIA = new RegExp(`^\\s*((?:[A-Za-z]:[\\\\/]|\\/\\/|\\/)[^\\n]*?\\.(?:${MEDIA_ALT}))\\s*$`, "i");
 /** 句子中間、code fence 裡、反引號裡的絕對路徑（agent 貼的路徑大多是這種） */
-const ABS_IMAGE =
-  /(?:[A-Za-z]:[\\/]|\/\/)[^\n`"'<>|]*?\.(?:png|jpe?g|webp|gif|bmp|avif|ico)/gi;
+const ABS_MEDIA = new RegExp(`(?:[A-Za-z]:[\\\\/]|\\/\\/)[^\\n\`"'<>|]*?\\.(?:${MEDIA_ALT})`, "gi");
 /** 反引號包起來的單一路徑 token（可能是工作區相對路徑，例如 `tmp/shot.png`） */
-const BACKTICK_IMAGE = /`([^`\n]+?\.(?:png|jpe?g|webp|gif|bmp|avif|ico))`/gi;
+const BACKTICK_MEDIA = new RegExp("`([^`\\n]+?\\.(?:" + MEDIA_ALT + "))`", "gi");
 
 /** 這條路徑看起來是圖片嗎 */
 export function isImagePath(path: string): boolean {
   return IMAGE_EXT.test(path.trim());
+}
+
+/** 這條路徑看起來是影片嗎（能抓第一格當縮圖） */
+export function isVideoPath(path: string): boolean {
+  return VIDEO_EXT.test(path.trim());
+}
+
+/** 圖片或影片——這兩種在對話裡畫成縮圖，其他檔案畫成檔案卡 */
+export function isPreviewablePath(path: string): boolean {
+  return isImagePath(path) || isVideoPath(path);
+}
+
+/** 文件／壓縮檔：畫成「圖示＋檔名」的檔案卡 */
+export function isFileCardPath(path: string): boolean {
+  return FILE_EXT.test(path.trim());
+}
+
+/** 三種裡任一種（= 這條路徑在對話裡不該只當純文字） */
+export function isRenderablePath(path: string): boolean {
+  return isPreviewablePath(path) || isFileCardPath(path);
 }
 
 /** 檔名（給縮圖卡片底下那行用；認不得就回整個路徑尾巴） */
@@ -39,19 +65,19 @@ export function imageName(path: string): string {
 }
 
 /**
- * 從一段訊息文字裡撈出圖片路徑。
+ * 從一段訊息文字裡撈出「會畫成卡片」的路徑（圖、影片、文件）。
  *
  * 刻意保守：只認 `composer.attach` 產生的 `@路徑` 與「整行就是一條絕對路徑」，
  * 不用寬鬆 regex 掃全文——訊息裡常常有一堆程式碼與 diff，亂認會把整段文字當成檔名。
  */
-export function imagePathsInText(text: string): string[] {
+export function mediaPathsInText(text: string): string[] {
   const found = new Set<string>();
-  for (const match of text.matchAll(AT_IMAGE)) {
+  for (const match of text.matchAll(AT_MEDIA)) {
     const path = match[1]?.trim();
     if (path) found.add(nativePath(path));
   }
   for (const line of text.split(/\r?\n/)) {
-    const match = BARE_IMAGE.exec(line);
+    const match = BARE_MEDIA.exec(line);
     if (match) found.add(nativePath(match[1]));
   }
   return [...found];
@@ -72,10 +98,10 @@ function againstWorkspace(path: string): string {
  * 真假**——`MessageList` 會先用 `media.confirmed()` 篩一遍，只有真的存在才畫縮圖，
  * 免得把文章裡混到的字串當成圖片。
  */
-export function imagePathsInAgentText(text: string): string[] {
+export function mediaPathsInAgentText(text: string): string[] {
   const found = new Set<string>();
-  for (const match of text.matchAll(ABS_IMAGE)) found.add(nativePath(match[0]));
-  for (const match of text.matchAll(BACKTICK_IMAGE)) {
+  for (const match of text.matchAll(ABS_MEDIA)) found.add(nativePath(match[0]));
+  for (const match of text.matchAll(BACKTICK_MEDIA)) {
     const raw = match[1].trim();
     // 絕對路徑上面那一圈已經抓到了，這裡只補工作區相對路徑
     if (/^[A-Za-z]:[\\/]|^\/\//.test(raw)) continue;
@@ -90,7 +116,7 @@ export function imagePathsInAgentText(text: string): string[] {
  *
  * 連 `@`、反引號、只剩空白的行一起收掉；收完沒字就回空字串，呼叫端據此不印文字框。
  */
-export function stripImagePaths(text: string, paths: string[]): string {
+export function stripMediaPaths(text: string, paths: string[]): string {
   let out = text;
   for (const path of paths) {
     const absolute = nativePath(path).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

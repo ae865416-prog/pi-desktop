@@ -11,8 +11,8 @@
   import { tick } from "svelte";
   import * as Collapsible from "$lib/components/ui/collapsible/index.js";
   import { composer } from "$lib/composer.svelte.js";
-  import ImageThumb from "$lib/components/app/ImageThumb.svelte";
-  import { imagePathsInAgentText, imagePathsInText, media, stripImagePaths } from "$lib/media.svelte.js";
+  import AttachmentGrid from "$lib/components/app/AttachmentGrid.svelte";
+  import { mediaPathsInAgentText, mediaPathsInText, media, stripMediaPaths } from "$lib/media.svelte.js";
   import { viewport } from "$lib/viewport.svelte.js";
   import { patchStat } from "$lib/diff.js";
   import { codeEnhance } from "$lib/highlight.js";
@@ -34,12 +34,12 @@
    * 只有回來 `true` 的才畫縮圖；`exists` 是 `$state`，問完自己會重算。
    */
   function confirmedImages(text: string): string[] {
-    return imagePathsInAgentText(text).filter((path) => media.confirmed(path));
+    return mediaPathsInAgentText(text).filter((path) => media.confirmed(path));
   }
 
   // 一次把整段對話裡的候選路徑問完（同一條只問一次，store 自己會去重）
   const agentImageCandidates = $derived(
-    rpc.items.filter((item) => item.role === "assistant").flatMap((item) => imagePathsInAgentText(item.text ?? "")),
+    rpc.items.filter((item) => item.role === "assistant").flatMap((item) => mediaPathsInAgentText(item.text ?? "")),
   );
   $effect(() => {
     if (agentImageCandidates.length) void media.ensure(agentImageCandidates);
@@ -233,18 +233,12 @@
     <div class="space-y-2.5">
       {#each rpc.items as item (item.id)}
         {#if item.role === "user"}
-          {@const images = imagePathsInText(item.text)}
-          {@const body = stripImagePaths(item.text, images)}
+          {@const images = mediaPathsInText(item.text)}
+          {@const body = stripMediaPaths(item.text, images)}
           <div class="flex justify-end">
             <div class="flex max-w-[85%] flex-col items-end gap-1.5 md:max-w-[70%]">
-              <!-- 訊息裡引用的本機圖片：圓角縮圖卡片，點一下就開燈箱（多張橫向換行） -->
-              {#if images.length}
-                <div class="flex flex-wrap justify-end gap-2">
-                  {#each images as path (path)}
-                    <ImageThumb {path} imgClass="h-36 w-48" />
-                  {/each}
-                </div>
-              {/if}
+              <!-- 訊息裡引用的本機附件：圖／影片縮圖，文件畫檔案卡（點縮圖開燈箱） -->
+              <AttachmentGrid paths={images} align="end" />
               <!-- 已經畫成縮圖的路徑不再重複印一次；只貼圖沒打字時整個氣泡都不出 -->
               {#if body}
                 <div
@@ -359,13 +353,7 @@
               </div>
             {/if}
             <!-- agent 貼的截圖（`tmp/shot.png` 或絕對路徑）：確認檔案真的在才畫縮圖 -->
-            {#if shots.length}
-              <div class="flex flex-wrap gap-2">
-                {#each shots as path (path)}
-                  <ImageThumb {path} imgClass="h-36 w-48" />
-                {/each}
-              </div>
-            {/if}
+            <AttachmentGrid paths={shots} />
           </div>
         {/if}
       {/each}
