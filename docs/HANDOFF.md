@@ -3,7 +3,7 @@
 ## 現在狀態
 
 - **對話區多媒體互動＋視覺微調已完成並 CDP 實機驗收**：貼圖／拖入的圖只進「待發送縮圖列」不進打字框（送出時才把 `@路徑` 接在訊息尾巴），氣泡裡的長路徑會被 `stripImagePaths()` 拔掉（只貼圖則整個氣泡不出），agent 訊息裡的 `tmp/x.png` 或絕對路徑會經 `media.confirmed()` 確認存在後也畫縮圖，縮圖與燈箱大圖都有專屬右鍵選單（`ImageContextMenu.svelte`）。`cargo test` 69 passed、`svelte-check` 0 errors 0 warnings、`npm run build` 綠。
-- 多媒體的關鍵決定：① `tauri.conf.json` 開 `app.security.assetProtocol`（`enable: true`、`scope: ["**"]`），前端一律走 `media.src()`。② 貼圖落地是新 Rust 命令 `save_pasted_image`（`files.rs`），工作區在就寫 `<workspace>/tmp/`。③ 使用者訊息靠 `imagePathsInText()`（只認 `@路徑` 與整行絕對路徑），agent 訊息靠 `imagePathsInAgentText()`（多認反引號內的相對路徑，**畫之前先問存在性**）。④ 燈箱上簡下繁：頂部只有檔名／解析度／✕，所有操作收在底部懸浮膠囊。
+- 多媒體的關鍵決定：① `tauri.conf.json` 開 `app.security.assetProtocol`（`enable: true`、`scope: ["**"]`），前端一律走 `media.src()`。② 貼圖落地是新 Rust 命令 `save_pasted_image`（`files.rs`），工作區在就寫 `<workspace>/tmp/`。③ 使用者訊息靠 `imagePathsInText()`（只認 `@路徑` 與整行絕對路徑），agent 訊息靠 `imagePathsInAgentText()`（多認反引號內的相對路徑，**畫之前先問存在性**）。④ 燈箱是「緊貼圖片的置中卡片」：檔名列 → 圖 → 膠囊工具列全部 `gap-3` 相鄰，圖 `max-h-[calc(100vh-140px)] max-w-[90vw]`（不要改回釘螢幕邊角，4K 150% 下會被拉開 500px 黑邊）。
 - **只有「原生拖曳」沒實測**：`onDragDropEvent` 的 enter/over/leave/drop 無法用 JS 模擬，只做了程式碼檢視（`src/lib/components/app/Composer.svelte:377` 那組監聽有 `unlisten()`，`dragDropEnabled` 走 Tauri 預設 true）。虛線遮罩要人手從檔案總管拖一次才看得到。
 - **實測陷阱**：dev server 給模組帶 `?t=<ts>`，CDP 裡 `import('/src/lib/composer.svelte.ts')` 會拿到**另一個 module instance**，改 store 看起來完全沒反應、媒體 store 也空。要驗就從 `fetch('/src/lib/components/app/Composer.svelte')` 的原始碼抓帶 `?t` 的 import URL，或走真實 UI 事件（對 textarea dispatch 帶 `DataTransfer` 的 `ClipboardEvent('paste')`）。
 - 設定中心走「直接改 pi 自己的檔案」路線：`~/.pi/agent/models.json`（`providers`）、`settings.json`（`skills` 的 `+`／`-` 前綴、`extensions`、`mcpServers`、`packages`、`defaultTools`）、工作區 `.pi/*`。桌面版不另存一份，TUI 看到的就是同一份。
