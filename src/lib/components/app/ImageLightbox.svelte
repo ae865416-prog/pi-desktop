@@ -12,13 +12,13 @@
   import { isMac } from "$lib/workspacePath.js";
 
   /**
-   * 大圖燈箱：全螢幕半透明遮罩＋置中顯示原圖。
+   * 大圖燈箱：遮罩上是**一顆緊貼圖片的置中卡片**。
    *
-   * 版面刻意「上簡下繁」：上面只留檔名／解析度／關閉，所有操作都收在底部那顆懸浮
-   * 膠囊（滑鼠不用跑到螢幕對角線才關得掉）。只掛一顆在 `CenterPane`，
-   * 輸入框待發送區與歷史訊息都叫同一個 store，所以不會兩層遮罩疊在一起。
+   * 為什麼不是「標題釘左上、工具列釘螢幕底」：4K 150%（邏輯 2560×1440）時
+   * 一張 906×515 的圖跟底邊工具列隔了快 500px 黑邊，滑鼠得跨半個螢幕才關得掉。
+   * 現在檔名列在圖上方 12px、工具列在圖下方 12px，全部跟著圖走。
    *
-   * 關閉：`Esc`、點圖片以外的黑背景、頂部 ✕、底部 ✕ 都能關。
+   * 關閉：`Esc`、點卡片以外的黑背景、標題列 ✕、工具列 `關閉` 都行。
    */
   let scale = $state(1);
   let natural = $state<{ width: number; height: number } | null>(null);
@@ -76,69 +76,65 @@
 <svelte:window onkeydown={onKeydown} />
 
 {#if path}
-  <!-- 點背景關閉；圖與工具列會 stopPropagation，不然點圖就關掉了 -->
+  <!-- 點卡片以外的黑背景關閉：`target === currentTarget` 就是「真的打在遮罩上」 -->
   <div
-    class="fixed inset-0 z-[100] flex flex-col bg-black/80 backdrop-blur-sm"
+    class="fixed inset-0 z-[100] flex items-center justify-center overflow-hidden bg-black/80 p-4 backdrop-blur-sm"
     role="presentation"
     onclick={(event) => {
       if (event.target === event.currentTarget) lightbox.close();
     }}
   >
-    <!-- 頂部：只留檔名（hover 看完整路徑）、解析度、關閉 -->
-    <header class="flex shrink-0 items-center gap-3 px-4 py-2 text-white/85">
-      <span class="min-w-0 truncate text-sm font-medium" title={path}>{name}</span>
-      {#if natural}
-        <span class="shrink-0 rounded-full bg-white/10 px-2 py-0.5 text-[11px] tabular-nums"
-          >{natural.width}×{natural.height}</span
+    <!-- 一張卡片：標題列 → 圖片 → 工具列，gap-3 = 12px，全部跟著圖走 -->
+    <div class="flex max-h-full max-w-full flex-col items-center justify-center gap-3">
+      <!-- 標題列：只貼在圖片正上方，不再釘螢幕左上角 -->
+      <div class="flex max-w-[min(90vw,72rem)] items-center gap-2 text-xs text-white/85">
+        <span class="min-w-0 truncate font-medium" title={path}>{name}</span>
+        {#if natural}
+          <span class="shrink-0 rounded-full bg-white/10 px-2 py-0.5 text-[11px] tabular-nums"
+            >{natural.width}×{natural.height}</span
+          >
+        {/if}
+        <button
+          type="button"
+          class="shrink-0 rounded-full bg-white/10 p-1 transition-colors hover:bg-white/25"
+          title="關閉（Esc）"
+          onclick={() => lightbox.close()}
         >
-      {/if}
-      <span class="flex-1"></span>
-      <button
-        type="button"
-        class="rounded-full bg-white/10 p-2 transition-colors hover:bg-white/25"
-        title="關閉（Esc）"
-        onclick={(event) => {
-          event.stopPropagation();
-          lightbox.close();
-        }}
-      >
-        <X class="size-4" />
-      </button>
-    </header>
+          <X class="size-3.5" />
+        </button>
+      </div>
 
-    <div class="flex min-h-0 flex-1 items-center justify-center overflow-auto p-4" onwheel={onWheel}>
-      <ImageContextMenu {path} viewable={false}>
-        <img
-          bind:this={image}
-          src={media.src(path)}
-          alt={name}
-          class="max-h-full max-w-full rounded-lg shadow-2xl transition-transform duration-100"
-          style="transform: scale({scale});"
-          onload={(event) => {
-            const el = event.currentTarget as HTMLImageElement;
-            natural = { width: el.naturalWidth, height: el.naturalHeight };
-          }}
-          onerror={() => {
-            media.markMissing(path);
-            lightbox.close();
-          }}
-        />
-      </ImageContextMenu>
-    </div>
+      <!-- 圖片本體：高度留 140px 給上下列，超長圖也不會把工具列擠出視窗 -->
+      <div class="overflow-hidden">
+        <ImageContextMenu {path} viewable={false}>
+          <img
+            bind:this={image}
+            src={media.src(path)}
+            alt={name}
+            class="max-h-[calc(100vh-140px)] max-w-[90vw] rounded-lg shadow-2xl transition-transform duration-100"
+            style="transform: scale({scale});"
+            onwheel={onWheel}
+            onload={(event) => {
+              const el = event.currentTarget as HTMLImageElement;
+              natural = { width: el.naturalWidth, height: el.naturalHeight };
+            }}
+            onerror={() => {
+              media.markMissing(path);
+              lightbox.close();
+            }}
+          />
+        </ImageContextMenu>
+      </div>
 
-    <!-- 底部懸浮膠囊：所有操作集中在這裡，滑鼠不用跑對角線 -->
-    <div class="pointer-events-none flex shrink-0 justify-center pb-5">
+      <!-- 工具列：貼在圖片正下方 12px，滑鼠在圖附近微動就點得到 -->
       <div
-        class="pointer-events-auto flex items-center gap-1 rounded-full border border-white/10 bg-zinc-900/90 px-3 py-1.5 text-xs text-white/90 shadow-xl backdrop-blur"
+        class="flex items-center gap-1 rounded-full border border-white/10 bg-zinc-900/90 px-3 py-1.5 text-xs text-white/90 shadow-xl backdrop-blur"
       >
         <button
           type="button"
           class="flex items-center gap-1 rounded-full px-2 py-1 transition-colors hover:bg-white/15"
           title="縮小（-）"
-          onclick={(event) => {
-            event.stopPropagation();
-            zoomBy(1 / 1.25);
-          }}
+          onclick={() => zoomBy(1 / 1.25)}
         >
           <ZoomOut class="size-4" />
           <span class="hidden sm:inline">縮小</span>
@@ -147,10 +143,7 @@
           type="button"
           class="min-w-14 rounded-full px-2 py-1 text-center tabular-nums transition-colors hover:bg-white/15"
           title="回到 100%（0）"
-          onclick={(event) => {
-            event.stopPropagation();
-            scale = 1;
-          }}
+          onclick={() => (scale = 1)}
         >
           {Math.round(scale * 100)}%
         </button>
@@ -158,10 +151,7 @@
           type="button"
           class="flex items-center gap-1 rounded-full px-2 py-1 transition-colors hover:bg-white/15"
           title="放大（+）"
-          onclick={(event) => {
-            event.stopPropagation();
-            zoomBy(1.25);
-          }}
+          onclick={() => zoomBy(1.25)}
         >
           <ZoomIn class="size-4" />
           <span class="hidden sm:inline">放大</span>
@@ -170,11 +160,7 @@
           type="button"
           class="rounded-full px-2 py-1 transition-colors hover:bg-white/15"
           title="原始尺寸（0）"
-          onclick={(event) => {
-            event.stopPropagation();
-            zoomBy(1);
-            scale = 1;
-          }}
+          onclick={() => (scale = 1)}
         >
           <Maximize2 class="size-4" />
         </button>
@@ -185,10 +171,7 @@
           type="button"
           class="flex items-center gap-1 rounded-full px-2 py-1 transition-colors hover:bg-white/15"
           title="在{revealLabel}中顯示"
-          onclick={(event) => {
-            event.stopPropagation();
-            void media.reveal(path);
-          }}
+          onclick={() => void media.reveal(path)}
         >
           <FolderOpen class="size-4" />
           <span>顯示位置</span>
@@ -197,10 +180,7 @@
           type="button"
           class="flex items-center gap-1 rounded-full px-2 py-1 transition-colors hover:bg-white/15"
           title="複製完整路徑"
-          onclick={(event) => {
-            event.stopPropagation();
-            void media.copyPath(path);
-          }}
+          onclick={() => void media.copyPath(path)}
         >
           <Clipboard class="size-4" />
           <span>複製路徑</span>
@@ -212,10 +192,7 @@
           type="button"
           class="flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 transition-colors hover:bg-destructive"
           title="關閉（Esc）"
-          onclick={(event) => {
-            event.stopPropagation();
-            lightbox.close();
-          }}
+          onclick={() => lightbox.close()}
         >
           <X class="size-4" />
           <span>關閉</span>
