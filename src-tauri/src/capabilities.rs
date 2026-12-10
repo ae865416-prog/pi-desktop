@@ -357,6 +357,14 @@ pub fn save_provider(input: ProviderInput) -> Result<(), String> {
     if name.is_empty() {
         return Err("供應商名稱不能空白".into());
     }
+    // 這次存檔「應該還活著」的模型 id（給 scoped models 收拾殘留用）
+    let kept: Vec<String> = input
+        .model_ids
+        .iter()
+        .map(|id| id.trim())
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .collect();
     let path = models_path();
     let mut root = read_json(&path)?;
     let providers = root
@@ -428,7 +436,29 @@ pub fn save_provider(input: ProviderInput) -> Result<(), String> {
     obj.insert("models".into(), Value::Array(models));
     providers.insert(name.to_string(), entry);
 
-    write_json(&path, &root)
+    // 這次被砍掉的模型（改名時 previous_models 是舊鍵那份，一樣算）
+    let gone: Vec<String> = previous_models
+        .iter()
+        .filter_map(model_id)
+        .filter(|id| !kept.iter().any(|keep| keep.eq_ignore_ascii_case(id)))
+        .collect();
+
+    write_json(&path, &root)?;
+
+    // models.json 寫成功才動 settings.json（反過來會清掉 scoped 清單卻留著 provider）
+    if previous_name != name {
+        sync_model_scope(ScopeEdit::RenameProvider {
+            from: previous_name,
+            to: name,
+        })?;
+    }
+    if !gone.is_empty() {
+        sync_model_scope(ScopeEdit::DropModels {
+            provider: name,
+            gone: &gone,
+        })?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -441,13 +471,148 @@ pub fn delete_provider(name: String) -> Result<(), String> {
     if providers.remove(&name).is_none() {
         return Err(format!("models.json 裡沒有「{name}」這個供應商"));
     }
-    write_json(&path, &root)
+    write_json(&path, &root)?;
+    // 供應商都刪了，settings.json 裡 `name/...` 的 scoped models 再留也只是每次開場噴 warning
+    sync_model_scope(ScopeEdit::DropProvider(&name))
+}
+
+/// models.json 裡一條模型定義的 id（字串形式與物件形式都吃）
+fn model_id(value: &Value) -> Option<String> {
+    match value {
+        Value::String(id) => Some(id.clone()),
+        Value::Object(obj) => obj.get("id").and_then(Value::as_str).map(str::to_string),
+        _ => None,
+    }
+}
+
+/// `settings.json → enabledModels`（pi 稱 scoped models）要跟著模型清單一起收。
+///
+/// 為什麼要收：pi 啟動時把每一條 pattern 拿去對「目前可用模型」，對不到就印
+/// `No models match pattern "..."`（`resolveModelScopeFromModels`，code `no-match`）。
+/// 這份清單只有 pi 自己會寫（切模型時自動補一條），GUI 刪供應商／砍模型卻不回收，
+/// 刪掉的模型就永遠掛在清單尾巴。
+///
+/// 刻意只處理「這次動作已知死掉」的條目，不做全量對帳：`openai`、`opencode-go`
+/// 這種內建 provider 只存在 `auth.json`，拿 models.json 全量比對會把正常條目一起砍掉。
+#[derive(Debug, Clone, Copy)]
+enum ScopeEdit<'a> {
+    /// 整個供應商被刪：`name/...` 全收（連 glob 一起，provider 本人都不在了）
+    DropProvider(&'a str),
+    /// 改名：`from/x` → `to/x`
+    RenameProvider { from: &'a str, to: &'a str },
+    /// 供應商還在，只是模型清單少了幾顆：只收「明確指名」的 `name/<死掉的 id>`
+    DropModels { provider: &'a str, gone: &'a [String] },
+}
+
+/// pattern 可能帶思考檔位（`provider/id:high`）或 glob，這裡先剝掉思考檔位
+fn strip_thinking_suffix(pattern: &str) -> &str {
+    const LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+    match pattern.rsplit_once(':') {
+        Some((base, level)) if LEVELS.iter().any(|known| known.eq_ignore_ascii_case(level)) => base,
+        _ => pattern,
+    }
+}
+
+/// 純函式：套一次清理，回傳新的 pattern 清單（給單元測呼叫，不碰檔案）
+fn apply_scope_edit(patterns: &[String], edit: ScopeEdit<'_>) -> Vec<String> {
+    let mut next = Vec::with_capacity(patterns.len());
+    for pattern in patterns {
+        let base = strip_thinking_suffix(pattern);
+        match edit {
+            ScopeEdit::RenameProvider { from, to } => {
+                // 從原字串切，思考檔位（`:high`）與 id 原樣帶著走
+                let provider_len = base.split_once('/').map(|(provider, _)| provider.len());
+                match provider_len {
+                    Some(len) if pattern[..len].eq_ignore_ascii_case(from) => {
+                        next.push(format!("{to}/{}", &pattern[len + 1..]))
+                    }
+                    _ => next.push(pattern.clone()),
+                }
+            }
+            ScopeEdit::DropProvider(name) => {
+                let dies = base
+                    .split_once('/')
+                    .is_some_and(|(provider, _)| provider.eq_ignore_ascii_case(name));
+                if !dies {
+                    next.push(pattern.clone());
+                }
+            }
+            ScopeEdit::DropModels { provider, gone } => {
+                // 沒有 `/` 的裸 id 不碰：它可能根本是另一家 provider 的模型
+                let dies = match base.split_once('/') {
+                    Some((owner, id)) => {
+                        owner.eq_ignore_ascii_case(provider)
+                            && gone.iter().any(|dead| dead.eq_ignore_ascii_case(id))
+                    }
+                    None => false,
+                };
+                if !dies {
+                    next.push(pattern.clone());
+                }
+            }
+        }
+    }
+    next
+}
+
+/// 把清理結果寫回 `settings.json`（沒變就不寫，不去吵 pi 的檔案 mtime）
+fn sync_model_scope(edit: ScopeEdit<'_>) -> Result<(), String> {
+    sync_model_scope_at(&settings_path(), edit)
+}
+
+/// `sync_model_scope` 的本體：路徑可以指定，單元測試才不用去踩真的 `settings.json`
+fn sync_model_scope_at(path: &Path, edit: ScopeEdit<'_>) -> Result<(), String> {
+    let mut root = read_json(path)?;
+    let Some(obj) = root.as_object_mut() else {
+        return Ok(());
+    };
+    let mut dirty = false;
+
+    if let Some(list) = obj.get("enabledModels").and_then(Value::as_array) {
+        let patterns: Vec<String> = list
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
+        let next = apply_scope_edit(&patterns, edit);
+        if next != patterns {
+            obj.insert(
+                "enabledModels".into(),
+                Value::Array(next.into_iter().map(Value::String).collect()),
+            );
+            dirty = true;
+        }
+    }
+
+    // 預設模型指向被刪掉／改名的 provider 時也要一起改，不然 pi 開場就找不到預設模型
+    let default_provider = obj
+        .get("defaultProvider")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    match (edit, default_provider) {
+        (ScopeEdit::DropProvider(name), Some(current)) if current.eq_ignore_ascii_case(name) => {
+            obj.remove("defaultProvider");
+            obj.remove("defaultModel");
+            dirty = true;
+        }
+        (ScopeEdit::RenameProvider { from, to }, Some(current))
+            if current.eq_ignore_ascii_case(from) =>
+        {
+            obj.insert("defaultProvider".into(), json!(to));
+            dirty = true;
+        }
+        _ => {}
+    }
+
+    if dirty {
+        write_json(path, &root)?;
+    }
+    Ok(())
 }
 
 #[derive(Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
-pub struct ModelConfigInput {
-    pub provider: String,
+pub struct ModelConfigInput {    pub provider: String,
     pub id: String,
     pub context_window: Option<u64>,
     pub max_tokens: Option<u64>,
@@ -1810,5 +1975,116 @@ mod tests {
                 ext.label
             );
         }
+    }
+
+    fn scope(patterns: &[&str]) -> Vec<String> {
+        patterns.iter().map(|p| p.to_string()).collect()
+    }
+
+    /// 刪供應商：只收 `name/...`，其他家一字不動
+    #[test]
+    fn drop_provider_prunes_only_that_provider() {
+        let patterns = scope(&[
+            "local-47831/Qwen4-35B-A3B-UD-Q4_K_XL",
+            "opencode-go/deepseek-v4.1-flash",
+            "opencode-go/*",
+            "gpt-6-luna",
+            "openai/gpt-6-luna:high",
+        ]);
+        let next = apply_scope_edit(&patterns, ScopeEdit::DropProvider("local-47831"));
+        assert_eq!(
+            next,
+            scope(&[
+                "opencode-go/deepseek-v4.1-flash",
+                "opencode-go/*",
+                "gpt-6-luna",
+                "openai/gpt-6-luna:high"
+            ])
+        );
+    }
+
+    /// 名字大小寫不同也算同一家（pi 的 minimatch 不分大小寫）
+    #[test]
+    fn drop_provider_ignores_case() {
+        let patterns = scope(&["Local-47831/Qwen4-35B-A3B-UD-Q4_K_XL"]);
+        assert!(apply_scope_edit(&patterns, ScopeEdit::DropProvider("local-47831")).is_empty());
+    }
+
+    /// 砍模型：只收「明確指名」那幾顆，glob 與裸 id 不碰
+    #[test]
+    fn drop_models_keeps_globs_and_bare_ids() {
+        let patterns = scope(&[
+            "ninfer-89/a",
+            "ninfer-89/b:high",
+            "ninfer-89/*",
+            "b",
+            "other/b",
+        ]);
+        let gone = scope(&["b"]);
+        let next = apply_scope_edit(
+            &patterns,
+            ScopeEdit::DropModels {
+                provider: "ninfer-89",
+                gone: &gone,
+            },
+        );
+        assert_eq!(
+            next,
+            scope(&["ninfer-89/a", "ninfer-89/*", "b", "other/b"])
+        );
+    }
+
+    /// 改名：`from/...` 換成 `to/...`，思考檔位與 id 原樣保留
+    #[test]
+    fn rename_provider_rewrites_prefix() {
+        let patterns = scope(&["old/x", "old/y:high", "another/x"]);
+        let next = apply_scope_edit(
+            &patterns,
+            ScopeEdit::RenameProvider {
+                from: "old",
+                to: "new",
+            },
+        );
+        assert_eq!(next, scope(&["new/x", "new/y:high", "another/x"]));
+    }
+
+    /// 真的動檔案：刪供應商要同時收起 scoped models 殘留，並清掉指向它的預設模型
+    #[test]
+    fn sync_model_scope_rewrites_real_settings_file() {
+        let dir = std::env::temp_dir().join(format!("pi-desktop-scope-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("建立測試資料夾");
+        let path = dir.join("settings.json");
+        let before = json!({
+            "enabledModels": [
+                "local-47831/Qwen4-35B-A3B-UD-Q4_K_XL",
+                "opencode-go/deepseek-v4.1-flash"
+            ],
+            "defaultProvider": "local-47831",
+            "defaultModel": "Qwen4-35B-A3B-UD-Q4_K_XL",
+            "theme": "pi-dark"
+        });
+        fs::write(&path, serde_json::to_string_pretty(&before).unwrap()).expect("寫測試設定");
+
+        sync_model_scope_at(&path, ScopeEdit::DropProvider("local-47831")).expect("應該清得掉");
+
+        let after = read_json(&path).expect("讀回設定");
+        assert_eq!(
+            after.get("enabledModels"),
+            Some(&json!(["opencode-go/deepseek-v4.1-flash"]))
+        );
+        // 預設模型指向被刪的 provider：兩個鍵都要收掉，pi 才會回落自己的預設
+        assert!(after.get("defaultProvider").is_none());
+        assert!(after.get("defaultModel").is_none());
+        // 其他設定一個都不能少
+        assert_eq!(after.get("theme"), Some(&json!("pi-dark")));
+
+        // 再跑一次不可以又改一遍（沒變就不寫）
+        let stamp = fs::metadata(&path).and_then(|meta| meta.modified()).expect("mtime");
+        sync_model_scope_at(&path, ScopeEdit::DropProvider("local-47831")).expect("應該沒事");
+        let again = fs::metadata(&path).and_then(|meta| meta.modified()).expect("mtime");
+        assert_eq!(stamp, again, "沒有變更就不該重寫 settings.json");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

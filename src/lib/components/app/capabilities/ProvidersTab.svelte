@@ -150,7 +150,15 @@
   }
 
   async function remove(provider: ProviderInfo): Promise<void> {
-    if (!confirm(`刪掉供應商「${provider.name}」？models.json 裡的這一段會直接消失。`)) return;
+    if (
+      !confirm(
+        `刪掉供應商「${provider.name}」？\n\n` +
+          "・models.json 裡的這一段會直接消失\n" +
+          "・settings.json 的 enabledModels（scoped models）裡這家的殘留也會一併收掉\n" +
+          "・預設模型若指到這家，兩個鍵會一起清掉（pi 回落自己的預設）",
+      )
+    )
+      return;
     try {
       await capabilities.deleteProvider(provider.name, workspace);
     } catch (e) {
