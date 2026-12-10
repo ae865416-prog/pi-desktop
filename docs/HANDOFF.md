@@ -5,6 +5,8 @@
 - **對話區多媒體互動＋視覺微調已完成並 CDP 實機驗收**：貼圖／拖入的圖只進「待發送縮圖列」不進打字框（送出時才把 `@路徑` 接在訊息尾巴），氣泡裡的長路徑會被 `stripImagePaths()` 拔掉（只貼圖則整個氣泡不出），agent 訊息裡的 `tmp/x.png` 或絕對路徑會經 `media.confirmed()` 確認存在後也畫縮圖，縮圖與燈箱大圖都有專屬右鍵選單（`ImageContextMenu.svelte`）。`cargo test` 69 passed、`svelte-check` 0 errors 0 warnings、`npm run build` 綠。
 - 多媒體的關鍵決定：① `tauri.conf.json` 開 `app.security.assetProtocol`（`enable: true`、`scope: ["**"]`），前端一律走 `media.src()`。② 貼圖落地是新 Rust 命令 `save_pasted_image`（`files.rs`），工作區在就寫 `<workspace>/tmp/`。③ 使用者訊息靠 `imagePathsInText()`（只認 `@路徑` 與整行絕對路徑），agent 訊息靠 `imagePathsInAgentText()`（多認反引號內的相對路徑，**畫之前先問存在性**）。④ 燈箱是「緊貼圖片的置中卡片」：檔名列 → 圖 → 膠囊工具列全部 `gap-3` 相鄰，圖 `max-h-[calc(100vh-140px)] max-w-[90vw]`（不要改回釘螢幕邊角，4K 150% 下會被拉開 500px 黑邊）。
 - **只有「原生拖曳」沒實測**：`onDragDropEvent` 的 enter/over/leave/drop 無法用 JS 模擬，只做了程式碼檢視（`src/lib/components/app/Composer.svelte:377` 那組監聽有 `unlisten()`，`dragDropEnabled` 走 Tauri 預設 true）。虛線遮罩要人手從檔案總管拖一次才看得到。
+- **能力中心的「Agent 工具」清單現在有執行期真相**：gate extension 在 `session_start` 用 `pi.getAllTools()` ＋ `getActiveTools()` 寫 `agent_dir/runtime-tools.json`，`tools.rs` 拿它對帳（`runtimeLoaded`／`runtimeActive`），ToolsTab 顯示「執行期／未宣告／未載入」徽章與快照時間，並多一區「只在執行期出現」（`ctx_*`、`bg_wait`、`compact`… 靜態掃不到的）。實測：lite 的 `Agent`／`StopAgent`／`MessageAgent`／`AgentStatus`／`Workflow` 正確標成未載入，runtime-only 補上 16 支。快照是**該次 pi 啟動**的真相，沒掛 gate（TUI）就不會更新。
+- **影片附件要看三種形態**：`VideoThumb`（第一格）／`Lightbox` 用 `<video controls>` 而不是 `<img>`（以前一律 `<img>`，點 mp4 → onerror → `markMissing()`，縮圖直接消失被當成「影片不存在」）。影片解不開就退回預設程式開，**不要**標 missing。
 - **實測陷阱**：dev server 給模組帶 `?t=<ts>`，CDP 裡 `import('/src/lib/composer.svelte.ts')` 會拿到**另一個 module instance**，改 store 看起來完全沒反應、媒體 store 也空。要驗就從 `fetch('/src/lib/components/app/Composer.svelte')` 的原始碼抓帶 `?t` 的 import URL，或走真實 UI 事件（對 textarea dispatch 帶 `DataTransfer` 的 `ClipboardEvent('paste')`）。
 - **新增元件後元件完全沒渲染？先 `touch` 再試**：`VideoThumb.svelte` 剛寫完時 Vite 回的編譯結果是「legacy 模式 + 空 render」（整份 template 消失，只噴一行警告都沒有），`touch` 檔案後重編就正常。判斷方式：`curl http://localhost:1420/src/lib/…/X.svelte | head -25`，看到 `$.legacy_api()` 與空 render 就是中這條。
 - **`asset://` 的圖／影片不可當 canvas 來源**：`drawImage()` 之後 `toDataURL()` 一定拋 `SecurityError: Tainted canvases may not be exported`（`asset.localhost` 跟頁面不同 origin）。要先用 `fetch()` 抓成 blob、再 `URL.createObjectURL()` 給 `<video>`／canvas，畫完 revoke。
@@ -16,7 +18,8 @@
 ## 下一步
 
 - **人手驗一次原生拖曳**：拖 `.png`／`.mp4` 進視窗看虛線遮罩、放開後縮圖列；拖一般檔案只該插 `@路徑`。
-- **能力中心的「Agent 工具」清單是靜態掃原始碼**：已經被關掉的擴展（例如 `pi-subagents-lite`）仍會列出來，勾選狀態是對的、runtime 也真的不載入，但清單本身不知道它死了。要修得在 gate extension 的 `session_start` 把 `pi.getAllTools()` 寫成檔案給 GUI 讀。
+- **`runtime-tools.json` 只在 pi 進程啟動時寫**：從 GUI 按「重啟」會更新，TUI 那邊不掛 gate 就不會寫，所以工具頁可能顯示舊快照（頁面上有寫快照時間，自己看時間判斷新舊）。
+- **工作區沒綁定時 pi 不會啟動** → 快照不會刷新，工具頁的「執行期」標記可能全是舊的。
 - 工具掃描是靜態抓原始碼，動態註冊／Proxy 包的工具抓不到（`ctx_*`、`web_search`）。要完整名單得在 gate extension 的 `session_start` 把 `pi.getAllTools()` 寫成檔案給 GUI 讀。
 - `readonly` 目前只寫 `gate.json`、不重啟 pi，所以工具宣告還在（gate 會擋）；要真的收掉工具要重啟，ADR-0003 寫的是重啟那條路。
 - `probe_models` 對自訂 `baseUrl` 的 `GET /models` 失敗時前端只給 toast，沒有重試鈕（可補）。

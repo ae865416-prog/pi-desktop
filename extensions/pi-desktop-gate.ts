@@ -14,7 +14,7 @@
  *   PI_DESKTOP_GATE_FILE  gate.json 路徑（內容：{ "tier": "readonly"|"confirm"|"full"|"unrestricted" }）
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 
 type Tier = "readonly" | "confirm" | "full" | "unrestricted";
@@ -124,6 +124,41 @@ type Verdict = { block: true; reason: string } | null;
 export default function (pi: ExtensionAPI) {
   // 「本會話都允許某個工具」的白名單，只在記憶體裡
   const allowedThisSession = new Set<string>();
+
+  /**
+   * 把「這次 runtime 真的載入了哪些工具」寫成快照給 GUI 讀。
+   *
+   * 為什麼不讓 GUI 自己掃原始碼就好：掃原始碼只看得出「擴展原始碼裡寫了什麼」，
+   * 看不出這支擴展有沒有被 `settings.packages` 的 `-src/index.ts` 關掉，也抓不到
+   * 執行期才註冊或 Proxy 包出來的工具（`ctx_*`、`web_search`）。只有 pi 自己知道。
+   *
+   * 寫在 gate.json 隔壁（`runtime-tools.json`），GUI 讀不到就退回去用靜態掃描。
+   */
+  function writeRuntimeTools(): void {
+    if (!GATE_FILE) return;
+    try {
+      const tools = pi.getAllTools().map((tool) => ({
+        name: tool.name,
+        exposure: tool.exposure ?? "direct",
+        source: tool.sourceInfo?.id ?? tool.sourceInfo?.kind ?? null,
+      }));
+      const payload = {
+        writtenAt: new Date().toISOString(),
+        workspace: WORKSPACE || null,
+        active: pi.getActiveTools(),
+        tools,
+      };
+      const target = resolve(GATE_FILE, "..", "runtime-tools.json");
+      writeFileSync(target, JSON.stringify(payload, null, 1), "utf8");
+    } catch {
+      // 快照寫失敗不該擋住任何事：GUI 那邊會繼續用靜態清單
+    }
+  }
+
+  // 每次啟動／重載／換會話都重寫一份（工具集是那時候定案的）
+  pi.on("session_start", () => {
+    writeRuntimeTools();
+  });
 
   pi.on("tool_call", async (event, ctx) => {
     const tool = event.toolName;

@@ -10,9 +10,15 @@
 //!
 //! 工具清單有兩個來源：pi 的內建工具（寫死在 `BUILTIN_TOOLS`，出處是 cli.md 的表）
 //! 與擴展自己 `registerTool({ name: … })` 註冊的（掃擴展檔的原始碼，npm 套件的
-//! 那批走 `packages` 條目）。掃不到的工具不會出現在清單裡，但也不會被動到。
+//! 那批走 `packages` 條目），以及**執行期快照**（gate extension 在 `session_start` 用
+//! `pi.getAllTools()` 寫的 `runtime-tools.json`）。
+//!
+//! 前兩個看不出「這支擴展被 `settings.packages` 關掉了」，也抓不到執行期才註冊／
+//! Proxy 包出來的工具（`ctx_*`、`web_search`）—— 那只有 pi 自己知道。所以快照在的話
+//! 就用它覆蓋：標「執行期有沒有這支」，快照裡多出來的就獨立補一條。
+//! 掃不到的工具不會出現在清單裡，但也不會被動到。
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -48,13 +54,58 @@ pub struct ToolInfo {
     pub name: String,
     pub label: String,
     pub description: String,
-    /// `builtin`（pi 內建）或 `extension`（擴展註冊的）
+    /// `builtin`（pi 內建）／`extension`（擴展註冊的）／`runtime`（只出現在執行期快照）
     pub kind: String,
     pub enabled: bool,
     /// pi 沒被 `defaultTools` 改過時的狀態：UI 拿它標「預設」
     pub default_enabled: bool,
     /// 擴展工具來自哪個檔案／套件
     pub source: Option<String>,
+    /// 執行期快照裡有這支嗎（`None` ＝ 根本沒有快照，UI 不顯示這個標記）
+    pub runtime_loaded: Option<bool>,
+    /// 快照的 `active` 裡有它嗎（＝模型這次真的看得到）
+    pub runtime_active: Option<bool>,
+}
+
+/// gate extension 在 `session_start` 寫下的執行期快照（`runtime-tools.json`）
+#[derive(Deserialize, Serialize, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeSnapshot {
+    pub written_at: Option<String>,
+    pub workspace: Option<String>,
+    /// 真的載入的工具（含 `exposure` 與來源套件）
+    pub tools: Vec<RuntimeTool>,
+    /// 這次實際宣告給模型的工具名
+    pub active: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeTool {
+    pub name: String,
+    pub exposure: Option<String>,
+    pub source: Option<String>,
+}
+
+/// 快照檔放在 `gate.json` 隔壁（`agent_dir`）：GUI 寫 gate 檔、extension 寫快照
+pub(crate) fn runtime_tools_path() -> PathBuf {
+    agent_dir().join("runtime-tools.json")
+}
+
+pub(crate) fn read_runtime_snapshot() -> Option<RuntimeSnapshot> {
+    let text = fs::read_to_string(runtime_tools_path()).ok()?;
+    let snapshot: RuntimeSnapshot = serde_json::from_str(&text).ok()?;
+    // 空快照（一支工具都沒有）就當作沒有：那種情況退回靜態清單比較有意義
+    if snapshot.tools.is_empty() {
+        return None;
+    }
+    Some(snapshot)
+}
+
+/// 讀執行期快照（GUI 工具頁用它標「已載入／未載入」與快照時間）
+#[tauri::command]
+pub fn read_runtime_tools() -> Option<RuntimeSnapshot> {
+    read_runtime_snapshot()
 }
 
 /// 這個工具名在 `defaultTools` 之後到底開不開。
@@ -290,6 +341,7 @@ fn strip_package_version(source: &str) -> String {
 fn collect(workspace: Option<&Path>) -> Vec<ToolInfo> {
     let settings = read_json(&settings_path()).unwrap_or_else(|_| Value::Object(Map::new()));
     let defaults = default_tools(&settings);
+    let snapshot = read_runtime_snapshot();
     let mut out: Vec<ToolInfo> = BUILTIN_TOOLS
         .iter()
         .map(|(name, description, default_on)| ToolInfo {
@@ -300,6 +352,8 @@ fn collect(workspace: Option<&Path>) -> Vec<ToolInfo> {
             enabled: compute_enabled(&defaults, name, *default_on),
             default_enabled: *default_on,
             source: None,
+            runtime_loaded: None,
+            runtime_active: None,
         })
         .collect();
 
@@ -320,10 +374,53 @@ fn collect(workspace: Option<&Path>) -> Vec<ToolInfo> {
                 description: String::new(),
                 kind: "extension".into(),
                 source: Some(source_label.clone()),
+                runtime_loaded: None,
+                runtime_active: None,
             });
         }
     }
+
+    // 有執行期快照就用它對帳：靜態掃到但 runtime 沒載入的（被關掉的擴展）標成未載入，
+    // 快照裡多出來的就補一條（`ctx_*`、Proxy 包的工具、內建 extension 動態註冊的）
+    if let Some(snapshot) = snapshot {
+        apply_snapshot(&mut out, &defaults, &snapshot);
+    }
+
     out
+}
+
+/// 把快照合進工具清單（純函式，測試不碰真檔案）
+fn apply_snapshot(out: &mut Vec<ToolInfo>, defaults: &[String], snapshot: &RuntimeSnapshot) {
+    let active: Vec<String> = snapshot.active.iter().map(|n| n.to_lowercase()).collect();
+    for tool in out.iter_mut() {
+        let loaded = snapshot
+            .tools
+            .iter()
+            .find(|item| item.name.eq_ignore_ascii_case(&tool.name));
+        tool.runtime_loaded = Some(loaded.is_some());
+        tool.runtime_active = loaded.map(|_| active.contains(&tool.name.to_lowercase()));
+    }
+    for item in &snapshot.tools {
+        if out
+            .iter()
+            .any(|tool| tool.name.eq_ignore_ascii_case(&item.name))
+        {
+            continue;
+        }
+        let is_active = active.contains(&item.name.to_lowercase());
+        out.push(ToolInfo {
+            name: item.name.clone(),
+            label: item.name.clone(),
+            description: String::new(),
+            kind: "runtime".into(),
+            // 快照裡有它，代表 pi 真的註冊了；開不開看 active
+            enabled: compute_enabled(defaults, &item.name, is_active),
+            default_enabled: is_active,
+            source: item.source.clone(),
+            runtime_loaded: Some(true),
+            runtime_active: Some(is_active),
+        });
+    }
 }
 
 /// 給 `read_capabilities` 內嵌用：面板一開就有工具清單，不必再多跑一支命令
@@ -463,18 +560,24 @@ mod tests {
 
     #[test]
     fn scanner_reads_real_settings() {
-        // 真实環境：一定要有 read；擴展工具本來就可能抓不到（沒裝就沒有）
+        // 真實環境：一定要有 read；擴展工具本來就可能抓不到（沒裝就沒有）
         let tools = collect(None);
         assert!(tools.iter().any(|tool| tool.name == "read"));
         for tool in &tools {
             assert!(!tool.name.is_empty(), "抓到空名字：{:?}", tool.source);
             assert!(!tool.label.is_empty(), "{} 沒 label", tool.name);
         }
+        // `runtime` 只在有執行期快照（gate extension 寫的）時才會出現，三種都合法
         assert!(tools
             .iter()
-            .all(|tool| tool.kind == "builtin" || tool.kind == "extension"));
+            .all(|tool| matches!(tool.kind.as_str(), "builtin" | "extension" | "runtime")));
         let ext = tools.iter().filter(|tool| tool.kind == "extension").count();
-        eprintln!("TOOLS total={} extension={}", tools.len(), ext);
+        let runtime = tools.iter().filter(|tool| tool.kind == "runtime").count();
+        eprintln!(
+            "TOOLS total={} extension={} runtime={runtime}",
+            tools.len(),
+            ext
+        );
         for tool in tools.iter().filter(|tool| tool.kind == "extension") {
             eprintln!("  EXT {} <- {:?}", tool.name, tool.source);
         }
@@ -490,5 +593,70 @@ mod tests {
             .map(|(name, _)| name)
             .collect();
         assert_eq!(names, vec!["real".to_string()]);
+    }
+
+    /// 執行期快照要能把「靜態掃到、但 runtime 沒載入」的標成未載入，
+    /// 並補上只在 runtime 出現的工具（`ctx_*`、Proxy 包的）
+    #[test]
+    fn snapshot_marks_loaded_and_fills_runtime_only_tools() {
+        let mut tools = vec![
+            ToolInfo {
+                name: "read".into(),
+                label: "read".into(),
+                description: String::new(),
+                kind: "builtin".into(),
+                enabled: true,
+                default_enabled: true,
+                source: None,
+                runtime_loaded: None,
+                runtime_active: None,
+            },
+            // 靜態掃得到（擴展原始碼還在），但這個 runtime 根本沒載入它
+            ToolInfo {
+                name: "Agent".into(),
+                label: "Agent".into(),
+                description: String::new(),
+                kind: "extension".into(),
+                enabled: true,
+                default_enabled: true,
+                source: Some("pi-subagents-lite".into()),
+                runtime_loaded: None,
+                runtime_active: None,
+            },
+        ];
+        let snapshot = RuntimeSnapshot {
+            written_at: Some("2026-12-10T13:46:00.000Z".into()),
+            workspace: None,
+            tools: vec![
+                RuntimeTool {
+                    name: "read".into(),
+                    exposure: Some("direct".into()),
+                    source: None,
+                },
+                RuntimeTool {
+                    name: "ctx_execute".into(),
+                    exposure: Some("direct".into()),
+                    source: Some("context-mode".into()),
+                },
+            ],
+            active: vec!["read".into(), "ctx_execute".into()],
+        };
+
+        apply_snapshot(&mut tools, &[], &snapshot);
+
+        let read = tools.iter().find(|tool| tool.name == "read").expect("read");
+        assert_eq!(read.runtime_loaded, Some(true));
+        assert_eq!(read.runtime_active, Some(true));
+
+        let agent = tools.iter().find(|tool| tool.name == "Agent").expect("Agent");
+        assert_eq!(agent.runtime_loaded, Some(false), "被關掉的擴展要標未載入");
+
+        let ctx = tools
+            .iter()
+            .find(|tool| tool.name == "ctx_execute")
+            .expect("runtime-only 工具要補進來");
+        assert_eq!(ctx.kind, "runtime");
+        assert!(ctx.enabled);
+        assert_eq!(ctx.source.as_deref(), Some("context-mode"));
     }
 }

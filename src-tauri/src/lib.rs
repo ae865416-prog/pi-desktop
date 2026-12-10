@@ -134,6 +134,7 @@ pub fn run() {
             capabilities::delete_mcp_server,
             capabilities::set_mcp_enabled,
             tools::set_tool_enabled,
+            tools::read_runtime_tools,
             preview::preview_page,
             preview::probe_local_url,
             preview::probe_local_url_async

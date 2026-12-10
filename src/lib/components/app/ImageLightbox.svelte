@@ -7,8 +7,9 @@
   import ZoomOut from "@lucide/svelte/icons/zoom-out";
   import { tick } from "svelte";
   import ImageContextMenu from "$lib/components/app/ImageContextMenu.svelte";
-  import { imageName, media } from "$lib/media.svelte.js";
+  import { imageName, isVideoPath as mediaIsVideo, media } from "$lib/media.svelte.js";
   import { lightbox } from "$lib/lightbox.svelte.js";
+  import { toasts } from "$lib/toast.svelte.js";
   import { isMac } from "$lib/workspacePath.js";
 
   /**
@@ -23,10 +24,18 @@
   let scale = $state(1);
   let natural = $state<{ width: number; height: number } | null>(null);
   let image = $state<HTMLImageElement | null>(null);
+  let videoElement = $state<HTMLVideoElement | null>(null);
 
   const path = $derived(lightbox.path);
   const name = $derived(path ? imageName(path) : "");
   const revealLabel = isMac() ? "Finder" : "檔案總管";
+  /**
+   * 影片要當影片看。
+   *
+   * 以前不分種類一律用 `<img>`，點到 mp4 就是 `onerror` → `markMissing()`，
+   * 結果縮圖被當成「檔案不存在」直接消失——使用者實際踩到。
+   */
+  const isVideo = $derived(Boolean(path && mediaIsVideo(path)));
 
   function clamp(value: number, min: number, max: number): number {
     return Math.min(max, Math.max(min, value));
@@ -57,6 +66,10 @@
       if (el?.complete && el.naturalWidth > 0) {
         natural = { width: el.naturalWidth, height: el.naturalHeight };
       }
+      const motion = videoElement;
+      if (motion?.videoWidth) {
+        natural = { width: motion.videoWidth, height: motion.videoHeight };
+      }
     });
   });
 
@@ -67,6 +80,8 @@
       lightbox.close();
       return;
     }
+    // 影片交給 <video> 自己的控制條，主機層的縮放鍵不要搶
+    if (isVideo) return;
     if (event.key === "+" || event.key === "=") zoomBy(1.25);
     else if (event.key === "-") zoomBy(1 / 1.25);
     else if (event.key === "0") scale = 1;
@@ -104,25 +119,48 @@
         </button>
       </div>
 
-      <!-- 圖片本體：高度留 140px 給上下列，超長圖也不會把工具列擠出視窗 -->
+      <!-- 本體：圖用 `<img>`（可縮放）、影片用 `<video>`（自己的控制條） -->
       <div class="overflow-hidden">
         <ImageContextMenu {path} viewable={false}>
-          <img
-            bind:this={image}
-            src={media.src(path)}
-            alt={name}
-            class="max-h-[calc(100vh-140px)] max-w-[90vw] rounded-lg shadow-2xl transition-transform duration-100"
-            style="transform: scale({scale});"
-            onwheel={onWheel}
-            onload={(event) => {
-              const el = event.currentTarget as HTMLImageElement;
-              natural = { width: el.naturalWidth, height: el.naturalHeight };
-            }}
-            onerror={() => {
-              media.markMissing(path);
-              lightbox.close();
-            }}
-          />
+          {#if isVideo}
+            <!-- svelte-ignore a11y_media_has_caption -->
+            <video
+              bind:this={videoElement}
+              src={media.src(path)}
+              class="max-h-[calc(100vh-140px)] max-w-[90vw] rounded-lg shadow-2xl"
+              controls
+              autoplay
+              loop
+              onloadedmetadata={(event) => {
+                const el = event.currentTarget;
+                natural = { width: el.videoWidth, height: el.videoHeight };
+              }}
+              onerror={() => {
+                // 影片解不開不代表檔不見了（編碼不支援也會走到這裡），
+                // 不要把縮圖誤標成「不存在」
+                toasts.show("這個影片格式 WebView 解不開，已改用預設程式開", "error");
+                void media.openDefault(path);
+                lightbox.close();
+              }}
+            ></video>
+          {:else}
+            <img
+              bind:this={image}
+              src={media.src(path)}
+              alt={name}
+              class="max-h-[calc(100vh-140px)] max-w-[90vw] rounded-lg shadow-2xl transition-transform duration-100"
+              style="transform: scale({scale});"
+              onwheel={onWheel}
+              onload={(event) => {
+                const el = event.currentTarget as HTMLImageElement;
+                natural = { width: el.naturalWidth, height: el.naturalHeight };
+              }}
+              onerror={() => {
+                media.markMissing(path);
+                lightbox.close();
+              }}
+            />
+          {/if}
         </ImageContextMenu>
       </div>
 
@@ -130,40 +168,42 @@
       <div
         class="flex items-center gap-1 rounded-full border border-white/10 bg-zinc-900/90 px-3 py-1.5 text-xs text-white/90 shadow-xl backdrop-blur"
       >
-        <button
-          type="button"
-          class="flex items-center gap-1 rounded-full px-2 py-1 transition-colors hover:bg-white/15"
-          title="縮小（-）"
-          onclick={() => zoomBy(1 / 1.25)}
-        >
-          <ZoomOut class="size-4" />
-          <span class="hidden sm:inline">縮小</span>
-        </button>
-        <button
-          type="button"
-          class="min-w-14 rounded-full px-2 py-1 text-center tabular-nums transition-colors hover:bg-white/15"
-          title="回到 100%（0）"
-          onclick={() => (scale = 1)}
-        >
-          {Math.round(scale * 100)}%
-        </button>
-        <button
-          type="button"
-          class="flex items-center gap-1 rounded-full px-2 py-1 transition-colors hover:bg-white/15"
-          title="放大（+）"
-          onclick={() => zoomBy(1.25)}
-        >
-          <ZoomIn class="size-4" />
-          <span class="hidden sm:inline">放大</span>
-        </button>
-        <button
-          type="button"
-          class="rounded-full px-2 py-1 transition-colors hover:bg-white/15"
-          title="原始尺寸（0）"
-          onclick={() => (scale = 1)}
-        >
-          <Maximize2 class="size-4" />
-        </button>
+        {#if !isVideo}
+          <button
+            type="button"
+            class="flex items-center gap-1 rounded-full px-2 py-1 transition-colors hover:bg-white/15"
+            title="縮小（-）"
+            onclick={() => zoomBy(1 / 1.25)}
+          >
+            <ZoomOut class="size-4" />
+            <span class="hidden sm:inline">縮小</span>
+          </button>
+          <button
+            type="button"
+            class="min-w-14 rounded-full px-2 py-1 text-center tabular-nums transition-colors hover:bg-white/15"
+            title="回到 100%（0）"
+            onclick={() => (scale = 1)}
+          >
+            {Math.round(scale * 100)}%
+          </button>
+          <button
+            type="button"
+            class="flex items-center gap-1 rounded-full px-2 py-1 transition-colors hover:bg-white/15"
+            title="放大（+）"
+            onclick={() => zoomBy(1.25)}
+          >
+            <ZoomIn class="size-4" />
+            <span class="hidden sm:inline">放大</span>
+          </button>
+          <button
+            type="button"
+            class="rounded-full px-2 py-1 transition-colors hover:bg-white/15"
+            title="原始尺寸（0）"
+            onclick={() => (scale = 1)}
+          >
+            <Maximize2 class="size-4" />
+          </button>
+        {/if}
 
         <span class="mx-1 h-4 w-px bg-white/15"></span>
 
@@ -171,8 +211,7 @@
           type="button"
           class="flex items-center gap-1 rounded-full px-2 py-1 transition-colors hover:bg-white/15"
           title="在{revealLabel}中顯示"
-          onclick={() => void media.reveal(path)}
-        >
+          onclick={() => void media.reveal(path)}        >
           <FolderOpen class="size-4" />
           <span>顯示位置</span>
         </button>

@@ -71,18 +71,33 @@ export type ExtensionInfo = {
   kind: "builtin" | "extension" | "tui" | "package";
 };
 
-/** Agent 工具（`settings.json` 的 `defaultTools`）：pi 內建＋擴展註冊的 */
+/** Agent 工具（`settings.json` 的 `defaultTools`）：pi 內建＋擴展註冊的＋執行期快照 */
 export type ToolInfo = {
   name: string;
   label: string;
   description: string;
-  /** `builtin` ＝pi 出廠的四支（＋幾支選配）；`extension` ＝擴展註冊的 */
-  kind: "builtin" | "extension";
+  /**
+   * `builtin` ＝ pi 出廠；`extension` ＝掃擴展原始碼掃到的；
+   * `runtime` ＝只在執行期快照裡出現（Proxy 包／動態註冊，靜態掃不到）
+   */
+  kind: "builtin" | "extension" | "runtime";
   enabled: boolean;
   /** pi 沒被 `defaultTools` 改過時的狀態（UI 拿它標預設） */
   defaultEnabled: boolean;
   /** 擴展工具才有：來自哪個套件／目錄 */
   source?: string | null;
+  /** 執行期快照裡有這支嗎（null ＝ 沒有快照，UI 不顯示這個標記） */
+  runtimeLoaded?: boolean | null;
+  /** 快照的 active 裡有它嗎（＝模型這次真的看得到） */
+  runtimeActive?: boolean | null;
+};
+
+/** gate extension 寫下的執行期快照（`runtime-tools.json`） */
+export type RuntimeSnapshot = {
+  writtenAt?: string | null;
+  workspace?: string | null;
+  tools: { name: string; exposure?: string | null; source?: string | null }[];
+  active: string[];
 };
 
 export type McpServerInfo = {
@@ -158,6 +173,8 @@ class CapabilitiesStore {
   mcpServers = $state<McpServerInfo[]>([]);
   /** Agent 工具開關（`settings.json` 的 `defaultTools`） */
   tools = $state<ToolInfo[]>([]);
+  /** 執行期快照（gate extension 寫的）：null ＝ pi 這次沒起來或沒掛 gate */
+  runtime = $state<RuntimeSnapshot | null>(null);
   paths = $state<CapPaths | null>(null);
   loading = $state(false);
   error = $state<string | null>(null);
@@ -217,6 +234,8 @@ class CapabilitiesStore {
       this.mcpServers = data.mcpServers;
       this.tools = data.tools ?? [];
       this.paths = data.paths;
+      // 執行期快照另外拉（拿它標「已載入／未載入」與快照時間）
+      this.runtime = await invoke<RuntimeSnapshot | null>("read_runtime_tools").catch(() => null);
       this.loaded = true;
     } catch (e) {
       this.error = e instanceof Error ? e.message : String(e);
