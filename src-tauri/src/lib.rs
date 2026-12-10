@@ -67,7 +67,9 @@ pub fn run() {
                 window_state::restore(&window);
                 window_state::watch(&window);
 
-                // 開發期：把視窗實際尺寸／縮放印出來，方便確認 tauri.conf.json 的邏輯像素有沒生效
+                // 開發期：把視窗實際尺寸／縮放印出來，方便確認 tauri.conf.json 的邏輯像素有沒生效。
+                // `logln!` 在 release 是空巨集，所以整段一起 cfg 掉，不然 release 會噴未使用變數。
+                #[cfg(debug_assertions)]
                 {
                     let size = window.inner_size()?;
                     let scale = window.scale_factor()?;

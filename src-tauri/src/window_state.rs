@@ -179,8 +179,11 @@ fn save_now(window: &WebviewWindow) {
         }
     }
     if let Err(error) = store(window.app_handle(), &state) {
+        // 存視窗狀態失敗不該中斷關窗；只有開發期才留痕
         #[cfg(debug_assertions)]
         crate::logln!("[window] 存視窗狀態失敗：{error}");
+        #[cfg(not(debug_assertions))]
+        let _ = &error;
     }
 }
 
