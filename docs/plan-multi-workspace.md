@@ -18,19 +18,27 @@
   全 App 只跑一顆 `pi`，`rpc_start` 進場第一件事就是把舊的 `kill()` 掉（`rpc.rs:255-263`），
   所以「切換會話」其實是「殺掉重開」。
 - 事件 `rpc://record`／`rpc://stderr`／`rpc://exit`（`rpc.rs:20-22`）**不帶 session 身分**，
-  只有 `ExitPayload.pid` 拿來分辨「舊世代的殘響」（`rpc.rs:52-58`）。
-- `kill_child(app)`（`rpc.rs:328-346`）＋`kill_tree(pid)`（`rpc.rs:349-366`）已經有
+  只有 `ExitPayload.pid` 拿來分辨「舊世代的殘響」（`rpc.rs:51-58`）。
+- `kill_child(app)`（`rpc.rs:328`）＋`kill_tree(pid)` 已經有
   「bun 啟動殼 → node 小孩」整棵樹砍掉的邏輯，多實例時直接複用。
 - 權限：`write_gate_tier(&gate_file, tier)` 寫**唯一一份** `gate.json`。
   多實例若共用同一份，切 A 會話的權限會蓋到 B → 每顆進程要吃自己的 gate 檔。
+- 專案信任（ADR-0009）：`rpc_start` 會 `trust::read_decision(trust::state_file(&app), &cwd)`，
+  信任檔是全域一份、**以工作區路徑為鍵**，所以多實例不用改（同一個 cwd 共用同一筆答案）。
 - 外部檔授權白名單在 `src-tauri/src/files.rs` 的 `ExternalAllowlist`，目前是全域一份。
 - 工作區目前只有一個：`settings.workspace`（見 `src/lib/settings.svelte.ts`），
   `rpc.start(cwd, tier, keep)` 的 `cwd` 就是它。
 
 ### 前端：`rpc.svelte.ts` 是「單一會話」的巨人（1576 行）
 
-- `rpc.items`（對話串流）、`rpc.changes`（右側變更清單）、`rpc.streaming`、
-  `composer.draft`／`composer.images`（輸入框草稿）全部是**單一實例的 state**。
+- `rpc.items`（對話串流）、`rpc.streaming`、`composer.draft`／`composer.images`
+  （輸入框草稿）全部是**單一實例的 state**。
+  **（盤點更正）`rpc.changes` 不存在**：右側變更清單是 `operations.svelte.ts` 的
+  `operations.documents`，而它只是 `rpc.items` 的推導 getter（自己沒有 state）；
+  真正要拆的是 `changes.svelte.ts`（檢視器狀態：現在看哪個檔、diff／純內容、payload 快取）。
+- `rpc.svelte.ts` 還有別人沒注意到的單例：`sessions` 清單、`#usageTicker`／
+  `#generationTimer` 兩顆計時器、模型／思考等級的「套用過」旗標、TTFT／速度統計。
+  這些都要跟著會話走，否則兩個會話同時跑會互踩。
 - `loadSessions()`／`refreshSessions()`（`rpc.svelte.ts:487,510`）掃
   `~/.pi/agent/sessions/<cwd-hash>` 目錄，回 `SessionMeta[]`；目前只按 cwd 分組，
   沒有「工作區 → 會話」的樹。
@@ -61,21 +69,22 @@ pub struct RpcPool(pub Arc<Mutex<HashMap<String, SessionRuntime>>>);
 ```
 
 - 新命令（舊的 `rpc_start`／`rpc_send`／`rpc_stop` 保留簽名，內部轉呼叫新的，
-  避免一次改到爆）：
-  - `rpc_open_session(sessionId, cwd, sessionFile, tier) -> RpcStartInfo`
-  - `rpc_send(sessionId, line)`
-  - `rpc_close_session(sessionId)`
-  - `rpc_pool_status() -> Vec<PoolEntry{ sessionId, pid, cwd, alive }>`
-- **並行上限**：`MAX_SESSIONS = 6`（常數，超過就回 `Err` 讓 UI 提示「先關一個」）。
-- **每顆進程一份 gate 檔**：`<app data>/gates/<session_id>.json`，
+  避免一次改到爆；**已於第 1 期實作**）：
+  - `rpc_open_session(sessionId, cwd, sessionFile, extraArgs, tier) -> RpcStartInfo`
+  - `rpc_send(sessionId | null, line)`（`null` ＝「池裡只有一顆就送它」，多顆回 Err）
+  - `rpc_close_session(sessionId | null)`
+  - `rpc_pool_status() -> Vec<PoolEntry{ sessionId, pid, workspace, tier, alive, runningMs }>`
+- **並行上限**：`MAX_SESSIONS = 6`（常數，超過就回 `Err` 讓 UI 提示「先關一個」；
+  同一個 sessionId 重開不算新增，先砍舊的再開）。
+- **每顆進程一份 gate 檔**：`<app config>/gates/<session_id 正規化>-<雜湊8碼>.json`，
   `PI_DESKTOP_GATE_FILE` 指到它 → 切權限只影響那一顆。
-- **事件路由帶 session_id**：
-  ```rust
-  #[derive(Serialize, Clone)]
-  struct RecordPayload { sessionId: String, record: serde_json::Value }
-  struct ExitPayload { sessionId: String, pid: u32, code: Option<i32> }
-  ```
-  之後新增的 `rpc://file-change`（若要做）也一樣。
+  雜湊是必要的：只把非法字元換成 `_` 會讓 `a/b` 跟 `a_b` 撞成同一份。
+  legacy 會話（`rpc_start`）仍用舊的 `<app config>/gate.json`。
+- **事件**（第 1 期實際作法）：新的帶 `sessionId`，舊的裸 payload 只由 legacy 會話發，
+  第 2 期前端改完就拔掉舊的：
+  - 新：`rpc://session-record` `{ sessionId, record }`、`rpc://session-stderr` `{ sessionId, line }`、
+    `rpc://session-exit` `{ sessionId, pid, code }`
+  - 舊：`rpc://record`／`rpc://stderr`／`rpc://exit`
 - 進程死掉時要從 map 移除（讀執行緒發現 EOF 就 `remove(session_id)`），
   前端據 `rpc://exit` 把該分頁標成「已結束」。
 
@@ -117,11 +126,11 @@ activeSessionId: string | null
 
 ## 三、分階段實作（每一步都要能 `cargo test` ＋ `svelte-check` 綠）
 
-0. **盤點落地**：把上面「現況盤點」的假設逐條驗一次（`rpc.rs` 的行號、event payload、
-   `changes` 是否真的單例），有出入先改這份文件。
-1. **Rust 進程池**（不動前端）：`RpcPool` ＋ 新命令 ＋ session_id 路由 ＋ 每 session gate 檔
-   ＋ `MAX_SESSIONS`。舊命令轉呼叫，讓現有前端繼續動。加單元測試：
-   池滿拒絕、關閉後移除、事件 payload 帶 id、gate 檔路徑不互相覆蓋。
+0. **盤點落地** ✅（兩個更正：`rpc.changes` 不存在→`operations`／`changes` 兩個 store；
+   前端單例還多了 sessions 清單與兩顆計時器）
+1. **Rust 進程池** ✅ `RpcPool`＋`rpc_open_session`／`rpc_close_session`／`rpc_pool_status`＋
+   事件帶 sessionId＋每 session gate 檔＋`MAX_SESSIONS`；舊命令轉呼叫，現有前端不動也能跑。
+   測試：池滿拒絕、沒指名且多顆要報錯、gate 檔不撞名、payload 帶 id、**兩顆 pi 真的同時跑**。
 2. **前端分層**：新增 `sessions.svelte.ts`，`rpc.svelte.ts` 改成 active 會話的 view model；
    `changes` per-session。先在「1 個會話」情境下確認行為與現在一模一樣（回歸點）。
 3. **多工作區**：`settings.workspaces` 持久化、LeftPane 樹狀、`+` 開新會話、

@@ -87,7 +87,7 @@ pub fn run() {
         })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .manage(rpc::RpcState::default())
+        .manage(rpc::RpcPool::default())
         .manage(window_state::WindowStateStore::default())
         // 「最近的檔案」裡那些工作區外的依賴原始碼：只能讀登記過的（見 files.rs 開頭）
         .manage(files::ExternalAllowlist::default())
@@ -97,6 +97,9 @@ pub fn run() {
             ping,
             initial_workspace,
             rpc::rpc_start,
+            rpc::rpc_open_session,
+            rpc::rpc_close_session,
+            rpc::rpc_pool_status,
             rpc::rpc_send,
             rpc::rpc_stop,
             rpc::rpc_pid,

@@ -2,7 +2,9 @@
 
 ## 現在狀態
 
-- **對話區多媒體互動＋視覺微調已完成並 CDP 實機驗收**：貼圖／拖入的圖只進「待發送縮圖列」不進打字框（送出時才把 `@路徑` 接在訊息尾巴），氣泡裡的長路徑會被 `stripImagePaths()` 拔掉（只貼圖則整個氣泡不出），agent 訊息裡的 `tmp/x.png` 或絕對路徑會經 `media.confirmed()` 確認存在後也畫縮圖，縮圖與燈箱大圖都有專屬右鍵選單（`ImageContextMenu.svelte`）。`cargo test` 69 passed、`svelte-check` 0 errors 0 warnings、`npm run build` 綠。
+- **多工作區並行：第 1 期（Rust 進程池）完成**。`src-tauri/src/rpc.rs` 由「全域一顆 `Option<RpcSession>`」改成 `RpcPool(HashMap<String, SessionRuntime>)`，新命令 `rpc_open_session`／`rpc_close_session`／`rpc_pool_status`，`MAX_SESSIONS = 6`；事件多一組帶 `sessionId` 的 `rpc://session-record|stderr|exit`，舊的裸 payload 事件只由 legacy 會話發（前端第 2 期改完就拔）。每顆進程有自己的 gate 檔 `<app config>/gates/<id>-<hash8>.json`，`rpc_set_tier` 改成可指定會話（不指名＝全部＋舊 `gate.json`，行為跟以前一樣）。`cargo test` 75 passed（含 `two_pi_instances_run_side_by_side`，是真的開兩顆 pi 證明 multi-instance 可行）。舊命令全部轉呼叫，現有前端不動照樣能跑。
+- 全程在分支 `feat/multi-workspace`，做完驗收 OK 才合回 `main`。
+- **對話區多媒體互動＋視覺微調已完成並 CDP 實機驗收**：貼圖／拖入的圖只進「待發送縮圖列」不進打字框（送出時才把 `@路徑` 接在訊息尾巴），氣泡裡的長路徑會被 `stripImagePaths()` 拔掉（只貼圖則整川氣泡不出），agent 訊息裡的 `tmp/x.png` 或絕對路徑會經 `media.confirmed()` 確認存在後也畫縮圖，縮圖與燈箱大圖都有專屬右鍵選單（`ImageContextMenu.svelte`）。
 - 多媒體的關鍵決定：① `tauri.conf.json` 開 `app.security.assetProtocol`（`enable: true`、`scope: ["**"]`），前端一律走 `media.src()`。② 貼圖落地是新 Rust 命令 `save_pasted_image`（`files.rs`），工作區在就寫 `<workspace>/tmp/`。③ 使用者訊息靠 `imagePathsInText()`（只認 `@路徑` 與整行絕對路徑），agent 訊息靠 `imagePathsInAgentText()`（多認反引號內的相對路徑，**畫之前先問存在性**）。④ 燈箱是「緊貼圖片的置中卡片」：檔名列 → 圖 → 膠囊工具列全部 `gap-3` 相鄰，圖 `max-h-[calc(100vh-140px)] max-w-[90vw]`（不要改回釘螢幕邊角，4K 150% 下會被拉開 500px 黑邊）。
 - **只有「原生拖曳」沒實測**：`onDragDropEvent` 的 enter/over/leave/drop 無法用 JS 模擬，只做了程式碼檢視（`src/lib/components/app/Composer.svelte:377` 那組監聽有 `unlisten()`，`dragDropEnabled` 走 Tauri 預設 true）。虛線遮罩要人手從檔案總管拖一次才看得到。
 - **能力中心的「Agent 工具」清單現在有執行期真相**：gate extension 在 `session_start` 用 `pi.getAllTools()` ＋ `getActiveTools()` 寫 `agent_dir/runtime-tools.json`，`tools.rs` 拿它對帳（`runtimeLoaded`／`runtimeActive`），ToolsTab 顯示「執行期／未宣告／未載入」徽章與快照時間，並多一區「只在執行期出現」（`ctx_*`、`bg_wait`、`compact`… 靜態掃不到的）。實測：lite 的 `Agent`／`StopAgent`／`MessageAgent`／`AgentStatus`／`Workflow` 正確標成未載入，runtime-only 補上 16 支。快照是**該次 pi 啟動**的真相，沒掛 gate（TUI）就不會更新。
@@ -17,7 +19,7 @@
 
 ## 下一步
 
-- **最終項目（多工作區並行架構）還沒動工**：分支 `feat/multi-workspace`，規格＋現況盤點＋分期在 `docs/plan-multi-workspace.md`，下一個視窗從那份的分期 0 開始；做完驗收 OK 才合回 `main`。
+- **第 2 期：前端分層**（`docs/plan-multi-workspace.md` 分期 2）。新增 `sessions.svelte.ts`，`rpc.svelte.ts` 改成「目前 active 會話的 view model」，`changes.svelte.ts` 改成 per-session；`rpc.start` 改叫 `rpc_open_session(sessionId, cwd, …)`、事件改聽 `rpc://session-*`。回歸點＝「只有 1 個會話時行為跟現在一模一樣」。
 - **人手驗一次原生拖曳**：拖 `.png`／`.mp4` 進視窗看虛線遮罩、放開後縮圖列；拖一般檔案只該插 `@路徑`。
 - **`runtime-tools.json` 只在 pi 進程啟動與每輪 `turn_end` 時寫**：從 GUI 按「重啟」或跑完一輪會更新，TUI 那邊不掛 gate 就不會寫，所以工具頁可能顯示舊快照（頁面上有寫快照時間）。
 - **工作區沒綁定時 pi 不會啟動** → 快照不會刷新，工具頁的「執行期」標記可能全是舊的。
