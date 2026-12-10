@@ -5,7 +5,7 @@
  * composer）。元件一律照舊 import `rpc`／`operations`／`changes`／`composer` facade，
  * facade 轉呼叫 active 那一顆；這裡只負責「誰是 active」與開／關／切。
  */
-import { bindActiveSession } from "$lib/active.js";
+import { bindActiveSession, bindViewedCheck } from "$lib/active.js";
 import { RpcStore } from "$lib/rpcSession.svelte.js";
 import { settings } from "$lib/settings.svelte.js";
 import { cleanWorkspacePath } from "$lib/utils.js";
@@ -20,6 +20,13 @@ class SessionsStore {
 
   constructor() {
     bindActiveSession(() => this.active);
+    // 圈圈亮綠的條件：不是「正在看的那顆」又在焦點內（第 5 期）
+    bindViewedCheck((key) => key === this.activeId && document.hasFocus());
+    // 視窗回到前景＝使用者已經看到 active 那顆了，綠燈熄（不然會一直在那邊閃）
+    globalThis.addEventListener?.("focus", () => {
+      const active = this.active;
+      if (active) active.unread = false;
+    });
     // 先擺一顆空殼（不 spawn）：元件第一次渲染就會讀 `rpc.items`，
     // active 不能是 null，不然每個 `{#each}` 都會炸。
     const workspace = settings.workspace ? (cleanWorkspacePath(settings.workspace) ?? null) : null;
@@ -86,10 +93,13 @@ class SessionsStore {
     return store;
   }
 
-  /** 直接指名一顆（接續舊會話／第 4 期點分頁用） */
+  /** 直接指名一顆（接續舊會話／第 4 期點分頁用）。順便把它「完成未讀」的綠燈熄掉。 */
   activate(key: string): RpcStore | null {
     const store = this.#runtimes.get(key) ?? null;
-    if (store) this.activeId = key;
+    if (store) {
+      this.activeId = key;
+      store.unread = false;
+    }
     return store;
   }
 

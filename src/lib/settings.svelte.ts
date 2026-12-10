@@ -36,6 +36,8 @@ type Stored = {
   trustSnoozed?: string[];
   /** 置頂的會話（`session.path`）：左欄固定排在最上面 */
   pinnedSessions?: string[];
+  /** 一輪跑完的提示音（預設開） */
+  soundEnabled?: boolean;
 };
 
 /**
@@ -177,6 +179,8 @@ class SettingsStore {
   workspace = $state<string | null>(null);
   /** 左欄的工作區樹（新到舊；第一個是最近用過的） */
   workspaces = $state<string[]>([]);
+  /** 一輪跑完要不要響提示音 */
+  soundEnabled = $state(true);
   model = $state<ModelRef | null>(null);
   thinkingLevel = $state<string>(DEFAULT_THINKING_LEVEL);
   leftPaneOpen = $state<boolean>(DEFAULT_LEFT_PANE_OPEN);
@@ -231,6 +235,7 @@ class SettingsStore {
         : null;
     this.trustSnoozed = stored.trustSnoozed ?? [];
     this.pinnedSessions = stored.pinnedSessions ?? [];
+    this.soundEnabled = stored.soundEnabled ?? true;
     // 舊設定裡的寫法（例如 `D:\\\\a\\\\b`）讀進來收一次就順手寫回去，
     // 不要讓它下次又被讀回來：同一顆資料夾換一種寫法，pi 的會話清單就對不上。
     if (stored.rawWorkspace && stored.rawWorkspace !== this.workspace) this.#persist();
@@ -399,6 +404,13 @@ class SettingsStore {
     this.#persist();
   }
 
+  /** 靜音開關（提示音） */
+  toggleSound(enabled = !this.soundEnabled): void {
+    if (this.soundEnabled === enabled) return;
+    this.soundEnabled = enabled;
+    this.#persist();
+  }
+
   /** 會話被刪掉時把置頂一起清掉（不然清單上會留一條永遠對不上的路徑） */
   forgetPinned(paths: string[]): void {
     const next = this.pinnedSessions.filter((item) => !paths.includes(item));
@@ -418,6 +430,7 @@ class SettingsStore {
       rightPaneTab: this.rightPaneTab,
       rightPaneTabs: this.rightPaneTabs,
       rightPaneActive: this.rightPaneActive,
+      soundEnabled: this.soundEnabled,
       leftPaneWidth: this.leftPaneWidth,
       rightPaneWidth: this.rightPaneWidth,
       trustSnoozed: this.trustSnoozed.length > 0 ? this.trustSnoozed : undefined,

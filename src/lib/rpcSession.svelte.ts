@@ -1,9 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { isSessionViewed } from "$lib/active.js";
 import { ChangesStore } from "$lib/changes.svelte.js";
 import { ComposerStore } from "$lib/composer.svelte.js";
 import { OperationsStore } from "$lib/operations.svelte.js";
 import { settings, type ModelRef } from "$lib/settings.svelte.js";
+import { sound } from "$lib/sound.svelte.js";
 import { DEFAULT_TIER, rememberTier, tierFor, tierKey, type Tier } from "$lib/tiers.js";
 import { cleanWorkspacePath } from "$lib/utils.js";
 
@@ -219,6 +221,8 @@ export class RpcStore {
   readonly key: string;
   /** 使用者真的開過這顆會話（還沒開的空殼不進分頁列） */
   opened = $state(false);
+  /** 跑完了但使用者還沒點進去看（亮綠圈圈的來源，第 5 期） */
+  unread = $state(false);
   /** 宣告要跑哪個工作區（還沒 spawn 就有值；`cwd` 是 pi 真的回報的） */
   workspace = $state<string | null>(null);
   /** 這個會話自己的操作紀錄（右側「變更」清單的資料源） */
@@ -864,6 +868,17 @@ export class RpcStore {
   }
 
   /** 一輪結束（或中止）：所有佔位／思考中的旗子都收一收 */
+  /**
+   * 一輪跑完（`agent_settled`）：不是使用者正在看的那顆，才記成「完成未讀」＋響提示音。
+   *
+   * 正在看的那顆不響也不亮綠：使用者就看著它收尾，不需要再被通知一次。
+   */
+  #markRunFinished(): void {
+    if (isSessionViewed(this.key)) return;
+    this.unread = true;
+    void sound.playDone();
+  }
+
   #settleItems(): void {
     this.#closeAssistantTimer();
     // 中止時工具不會回 `tool_execution_end`，把還在跑的秒數吃掉
@@ -1324,6 +1339,7 @@ export class RpcStore {
       case "agent_settled":
         this.streaming = false;
         this.#settleRunMeter();
+        this.#markRunFinished();
         if (this.runStartedAt !== null) {
           this.lastRunMs = Date.now() - this.runStartedAt;
           this.runStartedAt = null;

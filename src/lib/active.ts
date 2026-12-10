@@ -22,6 +22,17 @@ export function activeSession(): RpcStore | null {
   return resolver ? resolver() : null;
 }
 
+let viewed: ((key: string) => boolean) | null = null;
+
+/** sessions store 注冊：這個 key 的會話現在是不是「使用者正在看它」（且在視窗焦點內）。 */
+export function bindViewedCheck(fn: (key: string) => boolean): void {
+  viewed = fn;
+}
+
+export function isSessionViewed(key: string): boolean {
+  return viewed ? viewed(key) : true;
+}
+
 type Overrides = Record<string, unknown>;
 
 /**

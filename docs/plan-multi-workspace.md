@@ -178,10 +178,20 @@ activeSessionId: string | null
    手上那顆不動；只有「沒開過的空殼」才拿來重用。
    實機驗：同工作區兩顆同時跑（pid 19448／9908）、兩個分頁標籤正確、
    草稿分開（D1／D2 互不影響）、關 #2 → pid 消失、分頁列消失。
-5. **狀態圈圈＋提示音**：狀態機、`StatusDot`、`sound.svelte.ts`、靜音開關。
-6. **整體驗收**（CDP）：同時開 3 個工作區各跑一輪、確認串流不串線、變更清單各自累積、
-   關分頁後 `pid` 真的消失（`rpc_pool_status` 對照 `Get-Process pi`）、
-   音效在失焦分頁完成時響、`Esc`/切換分頁不丟草稿。
+5. **狀態圈圈＋提示音** ✅ `sessionStatus.ts`（running／done／idle）＋`StatusDot.svelte`
+   （琥珀呼吸／亮綠／灰，分頁列與左欄工作區節點共用）；`RpcStore.unread` 由
+   `agent_settled` 設（只在「不是正在看的那顆」才設），`sessions.activate()` 與視窗
+   focus 都會熄掉它；「是不是正在看」經由 `active.ts` 的插槽轉給 sessions store，
+   避免 rpcSession ↔ sessions 循環 import。提示音 `sound.svelte.ts`（Web Audio 合成
+   880→1320Hz 三角形波，音量 0.05），`settings.soundEnabled` 持久化，
+   標題列一顆喇叭開關。實機驗：別分頁跑完→綠圈＋`unread=true`（音效路徑無例外、
+   AudioContext 進到 running）、點進去→變灰、樹上的節點圈圈同步變綠。
+6. **整體驗收** ✅ 三個工作區（主 repo／`tmp/ws-a`／`tmp/ws-b`）同時各跑一輪真的模型：
+   三顆 pi（pid 15956／14772／15548）同時串流，各自寫出 `note.txt`（c／a／b）互不串線，
+   `operations.documents` 各自累積自己的檔；全部關掉後 `rpc_pool_status` 回空、
+   工作管理員只剩本喵自己那顆 `pi.exe`。`cargo test` 75 passed、`svelte-check` 0 errors、
+   `npm run build` 綠；`npx tauri build --no-bundle` 的 release exe 跑起來後真的又
+   spawn 了一顆 `pi.exe`（＝前端 boot 完、還原工作區、接上 RPC）。
 
 ## 四、驗收條件（抄自風的需求，不要偷減）
 

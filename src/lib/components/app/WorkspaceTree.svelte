@@ -20,7 +20,9 @@
   import { invoke } from "@tauri-apps/api/core";
   import { onMount } from "svelte";
 
+  import StatusDot from "$lib/components/app/StatusDot.svelte";
   import { rpc, type PiSession } from "$lib/rpc.svelte.js";
+  import { sessionStatus, type SessionStatus } from "$lib/sessionStatus.js";
   import { sessions } from "$lib/sessions.svelte.js";
   import { settings, workspaceKey } from "$lib/settings.svelte.js";
   import { workspaceSessions } from "$lib/workspaceSessions.svelte.js";
@@ -57,6 +59,14 @@
 
   function countOf(workspace: string): number {
     return isActive(workspace) ? rpc.sessions.length : workspaceSessions.list(workspace).length;
+  }
+
+  /** 這顆工作區有沒有在跑／跑完沒看（同一顆圈圈，左欄與分頁列共用） */
+  function statusOf(workspace: string): SessionStatus {
+    const mine = sessions.all.filter((store) => store.workspace === workspace);
+    if (mine.some((store) => sessionStatus(store) === "running")) return "running";
+    if (mine.some((store) => sessionStatus(store) === "done")) return "done";
+    return "idle";
   }
 
   function baseName(path: string): string {
@@ -209,6 +219,7 @@
             >
               {baseName(workspace)}
             </button>
+            <StatusDot status={statusOf(workspace)} size={7} />
             {#if active}
               <span class="shrink-0 rounded bg-emerald-500/15 px-1 text-[9px] text-emerald-500">使用中</span>
             {/if}

@@ -9,6 +9,7 @@ import { proxyFor } from "$lib/active.js";
 import { sessions } from "$lib/sessions.svelte.js";
 import { settings } from "$lib/settings.svelte.js";
 import { workspaceSessions } from "$lib/workspaceSessions.svelte.js";
+import { sound } from "$lib/sound.svelte.js";
 import type { RpcStore } from "$lib/rpcSession.svelte.js";
 import type { Tier } from "$lib/tiers.js";
 
@@ -35,6 +36,7 @@ if (import.meta.env.DEV) {
     rpc,
     sessions,
     settings,
+    sound,
     workspaceSessions,
   };
 }

@@ -7,9 +7,10 @@
    * 各分頁的 items／草稿／圖片／變更清單都在自己那顆 runtime 裡，不會互蓋。
    */
   import X from "@lucide/svelte/icons/x";
-  import CircleDot from "@lucide/svelte/icons/circle-dot";
 
+  import StatusDot from "$lib/components/app/StatusDot.svelte";
   import type { RpcStore } from "$lib/rpc.svelte.js";
+  import { sessionStatus } from "$lib/sessionStatus.js";
   import { sessions } from "$lib/sessions.svelte.js";
   import { settings, workspaceKey } from "$lib/settings.svelte.js";
 
@@ -62,13 +63,7 @@
           title={store.sessionFile ?? store.workspace ?? ""}
           onclick={() => activate(store)}
         >
-          <CircleDot
-            class="size-2.5 shrink-0 {store.streaming
-              ? 'animate-pulse text-diff-add'
-              : store.running
-                ? 'text-muted-foreground'
-                : 'text-destructive/70'}"
-          />
+          <StatusDot status={sessionStatus(store)} size={7} />
           <span class="truncate">{labels.get(store.key) ?? store.key}</span>
         </button>
         <button
