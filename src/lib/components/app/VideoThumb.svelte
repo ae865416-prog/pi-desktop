@@ -32,26 +32,34 @@
     void media.ensure([path]);
   });
 
-  /** 載入 metadata → seek 到 0.1s → 畫到 canvas → 轉 data URL */
+  /**
+   * 載入 metadata → seek 到 0.2s → 畫到 canvas → 轉 data URL。
+   *
+   * 為什麼要先 fetch 成 blob 再用 blob URL：`asset://` 跟 dev server／`tauri.localhost`
+   * 是不同 origin，直接把 `asset://` 丟給 `<video>` 再 `canvas.toDataURL()` 會拋
+   * `SecurityError: Tainted canvases may not be exported`（實測踩到）。走 blob 就同源了。
+   */
   $effect(() => {
     const src = media.src(path);
     void path;
     let cancelled = false;
+    let objectUrl: string | null = null;
+    let video: HTMLVideoElement | null = null;
     frame = null;
     failed = false;
 
-    const video = document.createElement("video");
-    video.preload = "metadata";
-    video.muted = true;
-    video.playsInline = true;
-
     const cleanup = () => {
-      video.removeAttribute("src");
-      video.load();
+      if (video) {
+        video.removeAttribute("src");
+        video.load();
+      }
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      objectUrl = null;
     };
 
     const capture = () => {
       if (cancelled) return cleanup();
+      if (!video) return cleanup();
       const width = video.videoWidth;
       const height = video.videoHeight;
       if (!width || !height) {
@@ -67,25 +75,58 @@
         failed = true;
         return cleanup();
       }
-      context.drawImage(video, 0, 0, canvas.width, canvas.height);
-      frame = canvas.toDataURL("image/jpeg", 0.8);
+      try {
+        context.drawImage(video, 0, 0, canvas.width, canvas.height);
+        frame = canvas.toDataURL("image/jpeg", 0.8);
+      } catch {
+        // 保險：哪天 asset 協定改成會帶 CORS 標頭、或 blob 也被搞脏，不要炸整個氣泡
+        failed = true;
+      }
       cleanup();
     };
 
-    video.addEventListener("loadeddata", () => {
-      // 有些容器第一格是黑的，往後挪一點點比較有代表性
+    void (async () => {
       try {
-        video.currentTime = Math.min(0.2, (video.duration || 1) / 10);
+        const res = await fetch(src);
+        if (cancelled) return;
+        if (!res.ok) {
+          failed = true;
+          return;
+        }
+        // 大檔不整支抓進來：抓第一格不需要 500 MB 的影片
+        const length = Number(res.headers.get("content-length") ?? 0);
+        if (length > 64 * 1024 * 1024) {
+          failed = true;
+          return;
+        }
+        const blob = await res.blob();
+        if (cancelled) return;
+        objectUrl = URL.createObjectURL(blob);
+
+        const element = document.createElement("video");
+        element.preload = "metadata";
+        element.muted = true;
+        element.playsInline = true;
+        element.addEventListener("loadeddata", () => {
+          // 有些容器第一格是黑的，往後挪一點點比較有代表性
+          try {
+            element.currentTime = Math.min(0.2, (element.duration || 1) / 10);
+          } catch {
+            capture();
+          }
+        });
+        element.addEventListener("seeked", capture);
+        element.addEventListener("error", () => {
+          if (!cancelled) failed = true;
+          cleanup();
+        });
+        element.src = objectUrl;
+        video = element;
       } catch {
-        capture();
+        if (!cancelled) failed = true;
+        cleanup();
       }
-    });
-    video.addEventListener("seeked", capture);
-    video.addEventListener("error", () => {
-      if (!cancelled) failed = true;
-      cleanup();
-    });
-    video.src = src;
+    })();
 
     return () => {
       cancelled = true;

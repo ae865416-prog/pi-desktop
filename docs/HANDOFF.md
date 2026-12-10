@@ -6,14 +6,17 @@
 - 多媒體的關鍵決定：① `tauri.conf.json` 開 `app.security.assetProtocol`（`enable: true`、`scope: ["**"]`），前端一律走 `media.src()`。② 貼圖落地是新 Rust 命令 `save_pasted_image`（`files.rs`），工作區在就寫 `<workspace>/tmp/`。③ 使用者訊息靠 `imagePathsInText()`（只認 `@路徑` 與整行絕對路徑），agent 訊息靠 `imagePathsInAgentText()`（多認反引號內的相對路徑，**畫之前先問存在性**）。④ 燈箱是「緊貼圖片的置中卡片」：檔名列 → 圖 → 膠囊工具列全部 `gap-3` 相鄰，圖 `max-h-[calc(100vh-140px)] max-w-[90vw]`（不要改回釘螢幕邊角，4K 150% 下會被拉開 500px 黑邊）。
 - **只有「原生拖曳」沒實測**：`onDragDropEvent` 的 enter/over/leave/drop 無法用 JS 模擬，只做了程式碼檢視（`src/lib/components/app/Composer.svelte:377` 那組監聽有 `unlisten()`，`dragDropEnabled` 走 Tauri 預設 true）。虛線遮罩要人手從檔案總管拖一次才看得到。
 - **實測陷阱**：dev server 給模組帶 `?t=<ts>`，CDP 裡 `import('/src/lib/composer.svelte.ts')` 會拿到**另一個 module instance**，改 store 看起來完全沒反應、媒體 store 也空。要驗就從 `fetch('/src/lib/components/app/Composer.svelte')` 的原始碼抓帶 `?t` 的 import URL，或走真實 UI 事件（對 textarea dispatch 帶 `DataTransfer` 的 `ClipboardEvent('paste')`）。
+- **新增元件後元件完全沒渲染？先 `touch` 再試**：`VideoThumb.svelte` 剛寫完時 Vite 回的編譯結果是「legacy 模式 + 空 render」（整份 template 消失，只噴一行警告都沒有），`touch` 檔案後重編就正常。判斷方式：`curl http://localhost:1420/src/lib/…/X.svelte | head -25`，看到 `$.legacy_api()` 與空 render 就是中這條。
+- **`asset://` 的圖／影片不可當 canvas 來源**：`drawImage()` 之後 `toDataURL()` 一定拋 `SecurityError: Tainted canvases may not be exported`（`asset.localhost` 跟頁面不同 origin）。要先用 `fetch()` 抓成 blob、再 `URL.createObjectURL()` 給 `<video>`／canvas，畫完 revoke。
+- 附件三態（`src/lib/components/app/`）：`AttachmentGrid`（1 張大圖 / 2–4 兩欄 / 5+ 三欄）→ `ImageThumb`（圖）／`VideoThumb`（抓第一格，先抓 blob 再畫 canvas）／`AttachmentChip`（pdf、office、壓縮檔畫圖示＋檔名）。偵測集中在 `media.svelte.ts` 的 `MEDIA_ALT` 一條表，`mediaPathsInText()`／`mediaPathsInAgentText()`／`stripMediaPaths()` 都吃它。
 - 設定中心走「直接改 pi 自己的檔案」路線：`~/.pi/agent/models.json`（`providers`）、`settings.json`（`skills` 的 `+`／`-` 前綴、`extensions`、`mcpServers`、`packages`、`defaultTools`）、工作區 `.pi/*`。桌面版不另存一份，TUI 看到的就是同一份。
 - 套用時機：`models.json` 改完重跑 `probe_models` 就生效；`skills`／`extensions`／`mcp.json` 沒有 RPC 熱重載 → UI 標 `restartPending` 並給「立即重啟」。
 - 權限四段（ADR-0003 已修訂）：`僅查看`／`確認`／`僅工作區`／`完全權限`；`DEFAULT_TIER = "unrestricted"`，`src/lib/tiers.ts` 的 `tierKey()` 會 normalize 路徑（`\`→`/`、磁碟機大寫、其餘小寫），新舊會話共用同一套 key。
 
 ## 下一步
 
-- **實機驗收剩下的四項（CDP）**：`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222 npx tauri dev`，驗①模型進階設定存檔後 `models.json` 真的多出 `samplingParams`／`thinkingLevelMap`／`input`；②stderr 紅字 3 秒自己收；③套件擴展（context-mode）開關寫進 `settings.packages`；④左欄置頂重開還在、右鍵選單貼邊不被裁。（⑤權限切「完全權限」、⑥「Agent 工具」開關寫 `defaultTools` 都已驗過。）
-- **人手驗一次原生拖曳**：拖 `.png` 進視窗看虛線遮罩、放開後縮圖列；拖一般檔案只該插 `@路徑`。
+- **人手驗一次原生拖曳**：拖 `.png`／`.mp4` 進視窗看虛線遮罩、放開後縮圖列；拖一般檔案只該插 `@路徑`。
+- **能力中心的「Agent 工具」清單是靜態掃原始碼**：已經被關掉的擴展（例如 `pi-subagents-lite`）仍會列出來，勾選狀態是對的、runtime 也真的不載入，但清單本身不知道它死了。要修得在 gate extension 的 `session_start` 把 `pi.getAllTools()` 寫成檔案給 GUI 讀。
 - 工具掃描是靜態抓原始碼，動態註冊／Proxy 包的工具抓不到（`ctx_*`、`web_search`）。要完整名單得在 gate extension 的 `session_start` 把 `pi.getAllTools()` 寫成檔案給 GUI 讀。
 - `readonly` 目前只寫 `gate.json`、不重啟 pi，所以工具宣告還在（gate 會擋）；要真的收掉工具要重啟，ADR-0003 寫的是重啟那條路。
 - `probe_models` 對自訂 `baseUrl` 的 `GET /models` 失敗時前端只給 toast，沒有重試鈕（可補）。
