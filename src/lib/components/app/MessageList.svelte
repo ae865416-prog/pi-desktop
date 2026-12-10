@@ -12,7 +12,7 @@
   import * as Collapsible from "$lib/components/ui/collapsible/index.js";
   import { composer } from "$lib/composer.svelte.js";
   import ImageThumb from "$lib/components/app/ImageThumb.svelte";
-  import { imagePathsInText } from "$lib/media.svelte.js";
+  import { imagePathsInAgentText, imagePathsInText, media, stripImagePaths } from "$lib/media.svelte.js";
   import { viewport } from "$lib/viewport.svelte.js";
   import { patchStat } from "$lib/diff.js";
   import { codeEnhance } from "$lib/highlight.js";
@@ -25,6 +25,25 @@
    * 手動點過就以使用者的選擇為準。
    */
   const openThinking = $state<Record<string, boolean>>({});
+
+  /**
+   * agent 訊息裡「真的存在」的圖片路徑。
+   *
+   * 為什麼不是直接畫：agent 的文字是自由散文，裡面混到的字串很像路徑（例如
+   * diff、錯誤訊息）。候選路徑先丟給 `media.ensure()` 問 Rust「這檔還在不在」，
+   * 只有回來 `true` 的才畫縮圖；`exists` 是 `$state`，問完自己會重算。
+   */
+  function confirmedImages(text: string): string[] {
+    return imagePathsInAgentText(text).filter((path) => media.confirmed(path));
+  }
+
+  // 一次把整段對話裡的候選路徑問完（同一條只問一次，store 自己會去重）
+  const agentImageCandidates = $derived(
+    rpc.items.filter((item) => item.role === "assistant").flatMap((item) => imagePathsInAgentText(item.text ?? "")),
+  );
+  $effect(() => {
+    if (agentImageCandidates.length) void media.ensure(agentImageCandidates);
+  });
 
   function thinkingOpen(item: ChatItem): boolean {
     return openThinking[item.id] ?? item.streaming ?? false;
@@ -215,23 +234,27 @@
       {#each rpc.items as item (item.id)}
         {#if item.role === "user"}
           {@const images = imagePathsInText(item.text)}
+          {@const body = stripImagePaths(item.text, images)}
           <div class="flex justify-end">
             <div class="flex max-w-[85%] flex-col items-end gap-1.5 md:max-w-[70%]">
-              <!-- 訊息裡引用的本機圖片：圓角縮圖卡片，點一下就開燈箱 -->
+              <!-- 訊息裡引用的本機圖片：圓角縮圖卡片，點一下就開燈箱（多張橫向換行） -->
               {#if images.length}
                 <div class="flex flex-wrap justify-end gap-2">
                   {#each images as path (path)}
-                    <ImageThumb {path} imgClass="max-h-36 w-48" />
+                    <ImageThumb {path} imgClass="h-36 w-48" />
                   {/each}
                 </div>
               {/if}
-              <div
-                class="markdown max-w-full break-words rounded-2xl bg-secondary px-3 py-2 text-secondary-foreground"
-                use:codeEnhance
-              >
-                <!-- eslint-disable-next-line svelte/no-at-html-tags -- DOMPurify 已經洗過 -->
-                {@html renderMarkdown(item.text)}
-              </div>
+              <!-- 已經畫成縮圖的路徑不再重複印一次；只貼圖沒打字時整個氣泡都不出 -->
+              {#if body}
+                <div
+                  class="markdown max-w-full break-words rounded-2xl bg-secondary px-3 py-2 text-secondary-foreground"
+                  use:codeEnhance
+                >
+                  <!-- eslint-disable-next-line svelte/no-at-html-tags -- DOMPurify 已經洗過 -->
+                  {@html renderMarkdown(body)}
+                </div>
+              {/if}
             </div>
           </div>
         {:else if item.role === "tool"}
@@ -281,6 +304,7 @@
             {/if}
           </button>
         {:else if item.role === "assistant"}
+          {@const shots = confirmedImages(item.text)}
           <div class="space-y-2">
             {#if item.pending}
               <!-- 送出當下的佔位：還沒吐任何字就先給回饋，免得使用者以為沒送到 -->
@@ -332,6 +356,14 @@
                 <!-- eslint-disable-next-line svelte/no-at-html-tags -- DOMPurify 已經洗過 -->
                 {@html renderMarkdown(item.text)}<!--
                -->{#if item.streaming}<span class="animate-pulse">▌</span>{/if}
+              </div>
+            {/if}
+            <!-- agent 貼的截圖（`tmp/shot.png` 或絕對路徑）：確認檔案真的在才畫縮圖 -->
+            {#if shots.length}
+              <div class="flex flex-wrap gap-2">
+                {#each shots as path (path)}
+                  <ImageThumb {path} imgClass="h-36 w-48" />
+                {/each}
               </div>
             {/if}
           </div>

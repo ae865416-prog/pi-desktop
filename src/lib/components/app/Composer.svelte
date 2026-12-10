@@ -113,15 +113,20 @@
   /**
    * 拖曳進來或貼上的路徑統一走這裡。
    *
-   * 一般檔案只插 `@路徑`（pi 會自己讀）；圖片另外加一張縮圖，使用者才看得到自己附了什麼。
+   * 圖片**不進打字框**：全部收在 `composer.images`（輸入框上方的待發送縮圖列），
+   * 不然一條 `@C:\Users\…\xxx.png` 就把要打的字沖得亂七八糟。真正送出時再由
+   * `send()` 把這些路徑接在訊息尾巴（含外部路徑的讀取授權）。
+   *
+   * 一般檔案照舊插 `@路徑`（pi 自己會讀，插在文字裡反而方便調整順序）。
    * 路徑格式一律過 `nativePath()` —— 檔案總管丟過來的是 `C:\a\b.png`，但拖曳事件在
    * 某些來源會給 `/c/a/b.png`，插進草稿前要統一。
    */
   function acceptPaths(raw: string[]): void {
     const paths = raw.map((path) => nativePath(path)).filter((path) => path.length > 0);
     if (paths.length === 0) return;
-    composer.attach(paths);
     const images = paths.filter(isImagePath);
+    const files = paths.filter((path) => !isImagePath(path));
+    if (files.length > 0) composer.attach(files);
     if (images.length > 0) {
       composer.addImages(images);
       void media.ensure(images);
@@ -174,14 +179,15 @@
   }
 
   async function send(): Promise<void> {
-    const text = composer.draft;
-    if (!text.trim()) return;
+    const draft = composer.draft;
+    const images = [...composer.images];
+    // 只貼了圖、沒打字也算送出（純圖訊息很常見）
+    if (!draft.trim() && images.length === 0) return;
     composer.draft = "";
-    // 縮圖列是「這一輪要送的圖」：送出去就清掉（路徑已經在 text 裡）
     composer.images = [];
     menuIndex = 0;
-    // 自接的斜線指令先攔下來，走對應的 RPC
-    const slash = /^\/([a-z-]+)(?:\s+([\s\S]*))?$/i.exec(text.trim());
+    // 自接的斜線指令先攔下來，走對應的 RPC（指令不吃圖片，有圖就只送指令）
+    const slash = images.length === 0 ? /^\/([a-z-]+)(?:\s+([\s\S]*))?$/i.exec(draft.trim()) : null;
     if (slash) {
       const name = slash[1].toLowerCase();
       const rest = slash[2]?.trim() ?? "";
@@ -193,6 +199,12 @@
         return;
       }
     }
+    // 圖片路徑在這裡才接上：`@完整路徑` 是 pi 讀得到檔的授權方式，也是歷史訊息裡
+    // 縮圖的依據（`imagePathsInText`）；送之前再登記一次外部檔，右鍵動作才放行
+    if (images.length) void media.ensure(images);
+    const text = [draft.trimEnd(), ...images.map((path) => `@${path}`)]
+      .filter((part) => part.length > 0)
+      .join("\n");
     await rpc.send(text);
   }
 
@@ -660,7 +672,7 @@
           </PopoverPanel>
         {/if}
         <!-- 送出鍵雙態：還在跑而且草稿是空的 → 停止鍵 -->
-        {#if rpc.streaming && !composer.draft.trim()}
+        {#if rpc.streaming && !composer.draft.trim() && composer.images.length === 0}
           <Button
             size="sm"
             variant="secondary"
@@ -671,7 +683,11 @@
             {#if !viewport.narrow}<span>停止</span>{/if}
           </Button>
         {:else}
-          <Button size="sm" disabled={!rpc.running || !composer.draft.trim()} onclick={() => void send()}>
+          <Button
+            size="sm"
+            disabled={!rpc.running || (!composer.draft.trim() && composer.images.length === 0)}
+            onclick={() => void send()}
+          >
             <Send class="size-3.5" />
             {#if !viewport.narrow}<span>送出</span>{/if}
           </Button>

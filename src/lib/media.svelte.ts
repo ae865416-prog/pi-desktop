@@ -20,6 +20,11 @@ const IMAGE_EXT = /\.(png|jpe?g|webp|gif|bmp|avif|ico)$/i;
 const AT_IMAGE = /@([^\n@]*?\.(?:png|jpe?g|webp|gif|bmp|avif|ico))/gi;
 /** 整行只有一條絕對路徑（使用者自己打的路徑，沒有 `@`） */
 const BARE_IMAGE = /^\s*((?:[A-Za-z]:[\\/]|\/\/|\/)[^\n]*?\.(?:png|jpe?g|webp|gif|bmp|avif|ico))\s*$/i;
+/** 句子中間、code fence 裡、反引號裡的絕對路徑（agent 貼的路徑大多是這種） */
+const ABS_IMAGE =
+  /(?:[A-Za-z]:[\\/]|\/\/)[^\n`"'<>|]*?\.(?:png|jpe?g|webp|gif|bmp|avif|ico)/gi;
+/** 反引號包起來的單一路徑 token（可能是工作區相對路徑，例如 `tmp/shot.png`） */
+const BACKTICK_IMAGE = /`([^`\n]+?\.(?:png|jpe?g|webp|gif|bmp|avif|ico))`/gi;
 
 /** 這條路徑看起來是圖片嗎 */
 export function isImagePath(path: string): boolean {
@@ -52,6 +57,53 @@ export function imagePathsInText(text: string): string[] {
   return [...found];
 }
 
+/** 工作區相對路徑 → 絕對路徑（沒綁工作區就回空字串，那種路徑認不得） */
+function againstWorkspace(path: string): string {
+  const root = workspaceRoot();
+  if (!root) return "";
+  return nativePath(`${normalizePath(root)}/${normalizePath(toWindowsPath(path))}`);
+}
+
+/**
+ * 從 **agent** 的訊息裡撈圖片路徑（風要的：奈奈拍完截圖貼路徑也要能看圖）。
+ *
+ * agent 寫法比使用者鬆很多：「`tmp/nana-screenshot.png`」反引號包相對路徑、
+ * code fence 裡單獨一行、句子中間直接掛絕對路徑。所以這裡多認三種，但**不在這裡過濾
+ * 真假**——`MessageList` 會先用 `media.confirmed()` 篩一遍，只有真的存在才畫縮圖，
+ * 免得把文章裡混到的字串當成圖片。
+ */
+export function imagePathsInAgentText(text: string): string[] {
+  const found = new Set<string>();
+  for (const match of text.matchAll(ABS_IMAGE)) found.add(nativePath(match[0]));
+  for (const match of text.matchAll(BACKTICK_IMAGE)) {
+    const raw = match[1].trim();
+    // 絕對路徑上面那一圈已經抓到了，這裡只補工作區相對路徑
+    if (/^[A-Za-z]:[\\/]|^\/\//.test(raw)) continue;
+    const absolute = againstWorkspace(raw);
+    if (absolute) found.add(absolute);
+  }
+  return [...found];
+}
+
+/**
+ * 把「已經畫成縮圖」的路徑從氣泡文字裡拿掉（避免縮圖與長路徑兩份重複）。
+ *
+ * 連 `@`、反引號、只剩空白的行一起收掉；收完沒字就回空字串，呼叫端據此不印文字框。
+ */
+export function stripImagePaths(text: string, paths: string[]): string {
+  let out = text;
+  for (const path of paths) {
+    const absolute = nativePath(path).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    out = out.replace(new RegExp("@?`?" + absolute + "`?", "gi"), "");
+  }
+  return out
+    .split(/\r?\n/)
+    .map((line) => line.replace(/[ \t]+$/g, ""))
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 /** 比對用的鍵：`/` 分隔＋小寫（Windows 不分大小寫） */
 function keyOf(path: string): string {
   return normalizePath(toWindowsPath(path)).toLowerCase();
@@ -81,6 +133,11 @@ class MediaStore {
   /** `<img>` 自己 onerror（例如檔案在但讀不到）也當成不在了，畫佔位圖比破圖好看 */
   markMissing(path: string): void {
     this.exists = { ...this.exists, [keyOf(path)]: false };
+  }
+
+  /** 問過而且確定存在（agent 訊息裡的候選路徑要先確認才畫，免得把文章誤認成圖片） */
+  confirmed(path: string): boolean {
+    return this.exists[keyOf(path)] === true;
   }
 
   /** 一批路徑問後端「還在不在」（只問沒問過的；失敗就當存在，交給 `<img>` onerror） */
@@ -118,6 +175,22 @@ class MediaStore {
       name,
       base64,
     });
+  }
+
+  /** 用系統預設應用程式開啟（Rust 端驗白名單，外部圖要先被 `ensure` 登記過） */
+  async openDefault(path: string): Promise<void> {
+    const workspace = workspaceRoot();
+    if (!workspace) {
+      toasts.show("還沒綁工作區，開了也沒東西可看", "error");
+      return;
+    }
+    const target = nativePath(path);
+    await this.ensure([target]);
+    try {
+      await invoke("open_with_default_app", { workspace, path: target });
+    } catch (reason) {
+      toasts.show(reason instanceof Error ? reason.message : String(reason), "error");
+    }
   }
 
   /** 在檔案總管／Finder 顯示（Rust 端驗白名單，外部圖要先被 `ensure` 登記過） */
