@@ -71,13 +71,13 @@
     void rpc.loadTrust(workspace).catch(() => {});
   }
 
-  /** `+`：在這顆工作區開一個會話（已經在跑就是重開） */
+  /** `+`：在這顆工作區開一個**新**會話（同工作區可以同時開好幾顆，各自一個分頁） */
   async function startIn(workspace: string): Promise<void> {
     if (busyKey) return;
     busyKey = workspace;
     try {
       settings.setWorkspace(workspace);
-      sessions.openWorkspace(workspace);
+      sessions.openNewIn(workspace);
       // 沒問過信任就不要默默 spawn：LeftPane 的信任對話框會自己彈（它盯著 rpc.trust）
       await rpc.loadTrust(workspace).catch(() => {});
       if (rpc.trust === null && !settings.isTrustSnoozed(workspace)) return;

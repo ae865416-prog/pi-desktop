@@ -170,8 +170,14 @@ activeSessionId: string | null
    移除工作區會把那顆還活著的 pi 一起收掉，不留下看不見的背景進程。
    實機驗：兩顆工作區同時跑（pid 5692／3352）、切換後 active 跟著換、
    移除後那顆 pid 消失且 `workspaces` 只剩一筆、舊設定自動升級。
-4. **條件式分頁**：`openSessions >= 2` 才顯示；✕ 關閉＝`rpc_close_session`；
-   關到剩 1 個自動收起來。
+4. **條件式分頁** ✅ `SessionTabs.svelte`：只看 `sessions.openSessions`（真的被開過才算，
+   空殼不進分頁），`>= 2` 才畫、關回 1 個就消失。標籤＝工作區名（同工作區多顆
+   補 `#2`），✕＝`sessions.close(key)`（收進程＋移除 runtime，關掉 active 時新手
+   的分頁也會同步 `settings.workspace`）。
+   **`+` 的語意改了**：同一個工作區再按 `+` 就是再開一顆（`sessions.openNewIn`），
+   手上那顆不動；只有「沒開過的空殼」才拿來重用。
+   實機驗：同工作區兩顆同時跑（pid 19448／9908）、兩個分頁標籤正確、
+   草稿分開（D1／D2 互不影響）、關 #2 → pid 消失、分頁列消失。
 5. **狀態圈圈＋提示音**：狀態機、`StatusDot`、`sound.svelte.ts`、靜音開關。
 6. **整體驗收**（CDP）：同時開 3 個工作區各跑一輪、確認串流不串線、變更清單各自累積、
    關分頁後 `pid` 真的消失（`rpc_pool_status` 對照 `Get-Process pi`）、

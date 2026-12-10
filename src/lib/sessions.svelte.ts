@@ -38,21 +38,48 @@ class SessionsStore {
     return this.#runtimes.get(this.activeId) ?? null;
   }
 
+  /** 真的被開過的會話（分頁列只看這個；還沒啟動的空殼不算） */
+  get openSessions(): RpcStore[] {
+    return this.all.filter((store) => store.opened);
+  }
+
   /**
    * 取得（或開一個）某個工作區的會話。
    *
-   * 還沒綁定工作區的空殼會直接沿用 —— 不然第一次綁工作區會多出一顆永遠沒用的
-   * runtime，之後每個 facade 都要挑半天。
+   * 優先序：現在手上這顆（同工作區或還沒綁定）→ 同工作區已有的 → 新開一顆空殼。
+   * 「`rpc.start(cwd)` 重啟你正在看的這顆」靠的就是第一條。
    */
   openWorkspace(cwd: string): RpcStore {
     const workspace = cleanWorkspacePath(cwd) || cwd;
-    const existing =
-      this.all.find((store) => store.workspace === workspace) ??
-      this.all.find((store) => store.workspace === null);
+    const active = this.active;
+    if (active && (active.workspace === workspace || active.workspace === null)) {
+      active.workspace = workspace;
+      return active;
+    }
+    const existing = this.all.find((store) => store.workspace === workspace);
     if (existing) {
-      existing.workspace = workspace;
       this.activeId = existing.key;
       return existing;
+    }
+    const store = this.#create(workspace);
+    this.activeId = store.key;
+    return store;
+  }
+
+  /**
+   * `+` 用：在這個工作區再開一顆會話（第 4 期分頁的前提）。
+   *
+   * 已經在跑的那顆不動（它是一個分頁），另外給一顆新的；只有「還沒開過的空殼」
+   * 才拿來重用，不然每次 `+` 都多一顆永遠用不到的 runtime。
+   */
+  openNewIn(cwd: string): RpcStore {
+    const workspace = cleanWorkspacePath(cwd) || cwd;
+    const idle = this.all.find(
+      (store) => store.workspace === workspace && !store.running && !store.opened,
+    );
+    if (idle) {
+      this.activeId = idle.key;
+      return idle;
     }
     const store = this.#create(workspace);
     this.activeId = store.key;
@@ -78,6 +105,11 @@ class SessionsStore {
     this.#runtimes.delete(key);
     this.order = this.order.filter((candidate) => candidate !== key);
     if (this.activeId === key) this.activeId = this.order[0] ?? null;
+    // 關掉 active 那顆：新接手的那颗也要把工作區同步過去，不然標題列／左欄還在舊的
+    const next = this.active;
+    if (next?.workspace && next.workspace !== settings.workspace) {
+      settings.setWorkspace(next.workspace);
+    }
     if (this.order.length === 0) {
       const workspace = settings.workspace
         ? (cleanWorkspacePath(settings.workspace) ?? null)

@@ -217,6 +217,8 @@ function blocksToText(content: unknown): { text: string; thinking: string; image
 export class RpcStore {
   /** 這顆會話在 pool 裡的 key（Rust 端用同一個字串） */
   readonly key: string;
+  /** 使用者真的開過這顆會話（還沒開的空殼不進分頁列） */
+  opened = $state(false);
   /** 宣告要跑哪個工作區（還沒 spawn 就有值；`cwd` 是 pi 真的回報的） */
   workspace = $state<string | null>(null);
   /** 這個會話自己的操作紀錄（右側「變更」清單的資料源） */
@@ -483,6 +485,8 @@ export class RpcStore {
         session: session ?? null,
       });
       this.running = true;
+      // 這顆會話從「空殼」變成「開著的」→ 分頁列才会開始畫它（第 4 期）
+      this.opened = true;
       this.pid = info.pid;
       this.bin = info.bin;
       this.workspace = workspace;

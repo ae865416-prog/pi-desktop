@@ -2,7 +2,7 @@
 
 ## 現在狀態
 
-- **多工作區並行：第 1＋2 期完成（Rust 進程池＋前端分層）**。
+- **多工作區並行：第 1〜4 期完成（進程池／前端分層／工作區樹／條件式分頁）**。
   - 後端：`RpcPool(HashMap<String, SessionRuntime>)` 取代全域單顆；`rpc_open_session`／`rpc_close_session`／`rpc_pool_status`，`MAX_SESSIONS = 6`；事件改成帶 `sessionId` 的 `rpc://session-record|stderr|exit`（舊裸 payload 只剩 legacy 會話在發）；每顆進程自己的 gate 檔 `<app config>/gates/<id>-<hash8>.json`。
   - 前端：原 `rpc.svelte.ts` 整份搬成 `rpcSession.svelte.ts` 的 `class RpcStore`（**一顆會話一個實例**，items／統計／兩顆計時器／operations／changes／composer 都是實例欄位）；新增 `sessions.svelte.ts`（`Map`＋`activeId`＋`order`，`openWorkspace`／`activate`／`close`）與 `active.ts`（零 import 插槽，`bindActiveSession`／`proxyFor`）；`rpc`／`operations`／`changes`／`composer` 四個 facade 同名不動，讀寫都轉到 active 那一顆，所以幾十個元件的 import 一行都沒改。
   - 驗證：`cargo test` 75 passed、`svelte-check` 0 errors、`npm run build` 綠；CDP 實機同時跑兩顆（pid 22212／15888）各自拿到自己的 pi sessionId、inactive 那顆 `get_state` 不污染 active、`s1.changes.open=true` 不影響 s2、關掉 s2 後該 pid 從工作管理員消失且 pool 只剩 s1、1 顆時畫面跟從前一模一樣。
@@ -24,7 +24,7 @@
 ## 下一步
 
 - **第 3 期完成**：左欄是工作區樹（`WorkspaceTree.svelte`），`settings.workspaces` 持久化、舊的 `workspace` 讀進來自動升級成清單；`+`／`...` 都在節點上，移除工作區會連同它那顆 pi 一起收掉；非使用中的工作區只列前 8 筆會話（快捷選點）。
-- **下一期：第 4 期條件式分頁**（`docs/plan-multi-workspace.md` 分期 4）：`sessions.all.length >= 2` 才畫 `SessionTabs`，✕＝`sessions.close(key)`，關到剩 1 個自動收起來；需要的 `sessions.order`／`activate`／`close`／`rpc_pool_status` 都在了。
+- **下一期：第 5 期狀態圈圈＋提示音**：`StatusDot.svelte`（執行中琥珀呼吸／完成亮綠／閒置灰，綠燈要等使用者點進去看才轉灰）＋`sound.svelte.ts`（Web Audio 兩音合成，失焦或看別分頁時響）＋`settings.soundEnabled` 與靜音開關。分頁列已預留一顆小圓點（線在 `SessionTabs.svelte`）。
 - **人手驗一次原生拖曳**：拖 `.png`／`.mp4` 進視窗看虛線遮罩、放開後縮圖列；拖一般檔案只該插 `@路徑`。
 - **`runtime-tools.json` 只在 pi 進程啟動與每輪 `turn_end` 時寫**：從 GUI 按「重啟」或跑完一輪會更新，TUI 那邊不掛 gate 就不會寫，所以工具頁可能顯示舊快照（頁面上有寫快照時間）。
 - **工作區沒綁定時 pi 不會啟動** → 快照不會刷新，工具頁的「執行期」標記可能全是舊的。
