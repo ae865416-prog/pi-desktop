@@ -17,10 +17,10 @@
 
 ## 下一步
 
+- **最終項目（多工作區並行架構）還沒動工**：分支 `feat/multi-workspace`，規格＋現況盤點＋分期在 `docs/plan-multi-workspace.md`，下一個視窗從那份的分期 0 開始；做完驗收 OK 才合回 `main`。
 - **人手驗一次原生拖曳**：拖 `.png`／`.mp4` 進視窗看虛線遮罩、放開後縮圖列；拖一般檔案只該插 `@路徑`。
-- **`runtime-tools.json` 只在 pi 進程啟動時寫**：從 GUI 按「重啟」會更新，TUI 那邊不掛 gate 就不會寫，所以工具頁可能顯示舊快照（頁面上有寫快照時間，自己看時間判斷新舊）。
+- **`runtime-tools.json` 只在 pi 進程啟動與每輪 `turn_end` 時寫**：從 GUI 按「重啟」或跑完一輪會更新，TUI 那邊不掛 gate 就不會寫，所以工具頁可能顯示舊快照（頁面上有寫快照時間）。
 - **工作區沒綁定時 pi 不會啟動** → 快照不會刷新，工具頁的「執行期」標記可能全是舊的。
-- 工具掃描是靜態抓原始碼，動態註冊／Proxy 包的工具抓不到（`ctx_*`、`web_search`）。要完整名單得在 gate extension 的 `session_start` 把 `pi.getAllTools()` 寫成檔案給 GUI 讀。
 - `readonly` 目前只寫 `gate.json`、不重啟 pi，所以工具宣告還在（gate 會擋）；要真的收掉工具要重啟，ADR-0003 寫的是重啟那條路。
 - `probe_models` 對自訂 `baseUrl` 的 `GET /models` 失敗時前端只給 toast，沒有重試鈕（可補）。
 - 其餘等風派。
@@ -33,7 +33,7 @@
 
 ## 索引
 
-- 決策：`docs/adr/`；能力中心原始需求與盤點：`docs/plan-capability-center.md`；多媒體規格：`docs/plan-media-dragdrop.md`。
+- 決策：`docs/adr/`；能力中心原始需求與盤點：`docs/plan-capability-center.md`；多媒體規格：`docs/plan-media-dragdrop.md`；**多工作區並行架構（最終項目）：`docs/plan-multi-workspace.md`**。
 - 驗收腳本：`scripts/check-models.mjs [level]`、`scripts/check-gate.mjs readonly|confirm|full "<prompt>"`；探針：`scripts/README.md`。暫存、截圖、log 一律丟 `tmp/`。
 - 實機驗證走 CDP：`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222 npx tauri dev`（直接跑 exe 不生效），`/json/list` 取 target 後 `Page.captureScreenshot` 看畫面、`Runtime.evaluate` 打 invoke 驗命令。
 - 正式版 exe：`npx tauri build --no-bundle`（產物 `src-tauri/target/release/pi-desktop.exe`）。
