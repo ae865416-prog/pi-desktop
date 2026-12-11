@@ -255,8 +255,9 @@ class CapabilitiesStore {
     // 一樣就不換物件，免得工具頁每次跑完都重繪一次
     if (JSON.stringify(snapshot) === JSON.stringify(this.runtime)) return;
     this.runtime = snapshot;
-    // 每支工具的「執行期」旗標是 Rust 算的，要重拉清單才一致
-    if (snapshot) await this.load(workspace, true);
+    // 每支工具的「執行期」旗標是 Rust 算的，要重拉清單才一致；
+    // 快照消失（pi 停了／快照被清掉）也要重拉，不然畫面上會留著上一份的徒標
+    await this.load(workspace, true);
   }
 
   async setSkillExposed(path: string, exposed: boolean, workspace: string | null): Promise<void> {

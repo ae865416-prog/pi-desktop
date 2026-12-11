@@ -142,6 +142,8 @@ pub struct GateSetup {
     pub extension: PathBuf,
     /// 給 extension 讀的 `gate.json`（GUI 每次改權限就重寫）
     pub gate_file: PathBuf,
+    /// 給 extension 寫的執行期快照（每顆會話一份，不指定就寫 gate 檔隔壁）
+    pub runtime_file: Option<PathBuf>,
     pub tier: Tier,
 }
 
@@ -206,6 +208,17 @@ fn sanitize_session_id(id: &str) -> String {
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     format!("{cleaned}-{:08x}", hash as u32)
+}
+
+/// 每顆會話自己的快照檔：`<app config>/runtime-tools/<session_id>.json`
+fn session_runtime_file(app: &AppHandle, session_id: &str) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|e| format!("拿不到設定目錄：{e}"))?
+        .join("runtime-tools");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("建不了快照目錄：{e}"))?;
+    Ok(dir.join(format!("{}.json", sanitize_session_id(session_id))))
 }
 
 fn session_gate_file(app: &AppHandle, session_id: &str) -> Result<PathBuf, String> {
@@ -314,6 +327,9 @@ pub(crate) fn build_pi_command(
         }
         cmd.env("PI_DESKTOP_WORKSPACE", cwd);
         cmd.env("PI_DESKTOP_GATE_FILE", &gate.gate_file);
+        if let Some(runtime_file) = &gate.runtime_file {
+            cmd.env("PI_DESKTOP_RUNTIME_FILE", runtime_file);
+        }
     }
     for arg in extra_args {
         cmd.arg(arg);
@@ -381,6 +397,7 @@ fn open_session_inner(
     let gate = GateSetup {
         extension,
         gate_file: gate_file.clone(),
+        runtime_file: session_runtime_file(app, session_id).ok(),
         tier: wanted_tier,
     };
 
@@ -754,6 +771,7 @@ mod tests {
         let gate = GateSetup {
             extension: PathBuf::from("C:/x/extensions/pi-desktop-gate.ts"),
             gate_file: PathBuf::from("C:/x/gate.json"),
+            runtime_file: Some(PathBuf::from("C:/x/runtime-tools.json")),
             tier: Tier::ReadOnly,
         };
         let cmd = build_pi_command("pi", &cwd, None, &[], Some(&gate), None);

@@ -719,6 +719,14 @@ export class RpcStore {
   }
 
   /** 換權限（不重啟 pi：extension 每次 tool_call 都重讀 gate.json）。 */
+  /**
+   * 換權限。
+   *
+   * 一般情況只寫這顆會話的 gate 檔（extension 每次 tool_call 都重讀，不用重啟）。
+   * 但 `readonly` 會影響**工具宣告**：spawn 時得帶 `--tools read` 才算真的收掉，
+   * 所以進出 readonly 要重啟一次（ADR-0003 寫的就是重啟那條路）。
+   * 正在串流中就先不重啟（不要打斷使用者），標在狀態列提醒下次生效。
+   */
   async setTier(tier: Tier): Promise<void> {
     const previous = this.tier;
     this.tier = tier;
@@ -728,6 +736,21 @@ export class RpcStore {
     } catch (e) {
       this.tier = previous;
       this.error = e instanceof Error ? e.message : String(e);
+      return;
+    }
+    // 工具宣告只在 spawn 那一刻決定：進出唯讀要重啟才真的生效
+    const toolsChanged = (previous === "readonly") !== (tier === "readonly");
+    if (!this.running || !toolsChanged) return;
+    if (this.streaming) {
+      this.statusText = "權限已切換；唯讀的工具宣告要重啟 pi 才生效（跑完再切一次）";
+      return;
+    }
+    const cwd = this.cwd ?? this.workspace ?? settings.workspace;
+    if (!cwd) return;
+    try {
+      await this.start(cwd, tier, this.sessionFile ?? this.sessionPath ?? undefined);
+    } catch {
+      /* start 失敗時 error 已經有訊息 */
     }
   }
 

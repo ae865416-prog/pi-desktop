@@ -26,7 +26,7 @@
   import { viewport } from "$lib/viewport.svelte.js";
 
   const tierOptions: { value: Tier; label: string; hint: string }[] = [
-    { value: "readonly", label: "僅查看", hint: "只能讀檔，任何寫入工具都會被拒絕" },
+    { value: "readonly", label: "僅查看", hint: "只能讀檔，任何寫入工具都會被拒絕（切過去會重啟 pi，工具宣告才會真的收掉）" },
     { value: "confirm", label: "確認", hint: "寫入檔案與危險 bash 都要你同意才執行" },
     { value: "full", label: "僅工作區", hint: "不彈窗直接放行，但路徑仍限制在工作區內" },
     {

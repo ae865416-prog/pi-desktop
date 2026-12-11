@@ -87,19 +87,78 @@ pub struct RuntimeTool {
     pub source: Option<String>,
 }
 
-/// 快照檔放在 `gate.json` 隔壁（`agent_dir`）：GUI 寫 gate 檔、extension 寫快照
-pub(crate) fn runtime_tools_path() -> PathBuf {
+/// 快照目錄：**每顆會話一份**，由 `rpc_open_session` 用 `PI_DESKTOP_RUNTIME_FILE`
+/// 告訴 extension 寫到哪裡（不然多工作區並行時最後寫的人會蓋掉別人的）。
+///
+/// 啟動時由 `lib.rs` 注入（那裡才有 `AppHandle`），所以這裡不需要參數；
+/// 測試沒注入就用相容路徑（`~/.pi/agent/runtime-tools.json`）。
+static RUNTIME_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+pub fn set_runtime_tools_dir(dir: PathBuf) {
+    let _ = RUNTIME_DIR.set(dir);
+}
+
+fn legacy_runtime_tools_path() -> PathBuf {
     agent_dir().join("runtime-tools.json")
 }
 
+/// 讀最新的那份快照（多顆 pi 各寫各的，取最後寫入的那份）。
 pub(crate) fn read_runtime_snapshot() -> Option<RuntimeSnapshot> {
-    let text = fs::read_to_string(runtime_tools_path()).ok()?;
-    let snapshot: RuntimeSnapshot = serde_json::from_str(&text).ok()?;
-    // 空快照（一支工具都沒有）就當作沒有：那種情況退回靜態清單比較有意義
-    if snapshot.tools.is_empty() {
-        return None;
+    read_snapshot_from(RUNTIME_DIR.get().map(PathBuf::as_path), &legacy_runtime_tools_path())
+}
+
+/// 真正選檔的邏輯（抽出來才好測：不碰全域 `OnceLock`）。
+fn read_snapshot_from(dir: Option<&Path>, legacy: &Path) -> Option<RuntimeSnapshot> {
+    // 1) 新位置：每顆會話一份，取「最後寫入」的那份（那才是現在這一刻的真相）；
+    //    這組沒東西才往下退，不要跟舊位置的檔案混在一起比時間 —— 舊檔放很久了，
+    //    一混進來就可能拿一份早就過期的快照蓋掉新的。
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = dir {
+        if let Ok(entries) = fs::read_dir(dir) {
+            candidates.extend(
+                entries
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .filter(|path| path.extension().is_some_and(|ext| ext == "json")),
+            );
+        }
     }
-    Some(snapshot)
+    candidates.sort_by_key(|path| std::cmp::Reverse(modified_ms(path)));
+
+    // 2) 舊位置（升上來之前的世代）：只在找不到任何新快照時才看
+    let mut legacy_candidates: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = dir {
+        if let Some(old) = dir.parent().map(|parent| parent.join("runtime-tools.json")) {
+            legacy_candidates.push(old);
+        }
+    }
+    legacy_candidates.push(legacy.to_path_buf());
+    legacy_candidates.sort_by_key(|path| std::cmp::Reverse(modified_ms(path)));
+    candidates.append(&mut legacy_candidates);
+
+    for path in candidates {
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(snapshot) = serde_json::from_str::<RuntimeSnapshot>(&text) else {
+            continue;
+        };
+        // 空快照（一支工具都沒有）就當作沒有：那種情況退回靜態清單比較有意義
+        if snapshot.tools.is_empty() {
+            continue;
+        }
+        return Some(snapshot);
+    }
+    None
+}
+
+fn modified_ms(path: &Path) -> u128 {
+    fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|dur| dur.as_millis())
+        .unwrap_or(0)
 }
 
 /// 讀執行期快照（GUI 工具頁用它標「已載入／未載入」與快照時間）
@@ -658,5 +717,72 @@ mod tests {
         assert_eq!(ctx.kind, "runtime");
         assert!(ctx.enabled);
         assert_eq!(ctx.source.as_deref(), Some("context-mode"));
+    }
+
+    /// 多顆 pi 各寫各的快照：要讀「最後寫入」的那份，不是目錄裡第一個
+    #[test]
+    fn newest_runtime_snapshot_wins() {
+        let dir = std::env::temp_dir().join(format!(
+            "pi-desktop-runtime-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos())
+                .unwrap_or(0)
+        ));
+        let snaps = dir.join("runtime-tools");
+        std::fs::create_dir_all(&snaps).expect("mkdir");
+
+        let write = |name: &str, active: &[&str]| {
+            let body = serde_json::json!({
+                "writtenAt": "2026-01-01T00:00:00Z",
+                "workspace": "C:/x",
+                "tools": [{ "name": "read", "exposure": "direct", "source": null }],
+                "active": active,
+            });
+            std::fs::write(snaps.join(name), body.to_string()).expect("write");
+        };
+
+        write("old.json", &["read", "bash"]);
+        // 檔案系統 mtime 解析度有限（Windows 也才 100ns，但寫入順序太快可能同時戳），
+        // 隔一下再寫第二份，才能確定「選最新」是真的按時間而不是靠目錄順序。
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        write("new.json", &["read"]);
+
+        let picked = read_snapshot_from(Some(&snaps), &dir.join("legacy.json")).expect("snapshot");
+        assert_eq!(picked.active, vec!["read".to_string()], "應該選到最新寫入的那份");
+
+        // 舊位置那份就算時間比較新也不能壓過新位置（不然升上來之後會一直被舊快照卡住）
+        let legacy = dir.join("legacy.json");
+        std::fs::write(
+            &legacy,
+            serde_json::json!({
+                "writtenAt": "2099-01-01T00:00:00Z",
+                "tools": [{ "name": "read", "exposure": "direct", "source": null }],
+                "active": ["read", "bash", "edit"],
+            })
+            .to_string(),
+        )
+        .expect("write legacy");
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let picked = read_snapshot_from(Some(&snaps), &legacy).expect("snapshot");
+        assert_eq!(picked.active, vec!["read".to_string()], "新位置優先於舊位置");
+
+        // 目錄不存在就要安靜退回 legacy（而不是 panic）
+        let picked = read_snapshot_from(Some(&dir.join("nope")), &legacy).expect("legacy fallback");
+        assert_eq!(picked.active.len(), 3, "新位置沒東西時才讀舊位置");
+
+        // 空快照不該被當成「有快照」
+        std::fs::write(
+            snaps.join("empty.json"),
+            serde_json::json!({ "tools": [], "active": [] }).to_string(),
+        )
+        .expect("write empty");
+        std::fs::remove_file(snaps.join("old.json")).ok();
+        std::fs::remove_file(snaps.join("new.json")).ok();
+        std::fs::remove_file(&legacy).ok();
+        assert!(read_snapshot_from(Some(&snaps), &legacy).is_none());
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

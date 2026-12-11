@@ -63,6 +63,10 @@ fn initial_workspace() -> Option<String> {
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
+            // 執行期快照目錄（每顆會話一份）：先注入給 tools，讀的時候取最新的那份
+            if let Ok(dir) = app.path().app_config_dir() {
+                tools::set_runtime_tools_dir(dir.join("runtime-tools"));
+            }
             if let Some(window) = app.get_webview_window("main") {
                 window_state::restore(&window);
                 window_state::watch(&window);

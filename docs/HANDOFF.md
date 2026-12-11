@@ -40,9 +40,17 @@
   - `probe_models` 失敗時模型位置變一顆「重試模型清單」按鈕。
   - 窄視窗（700px）驗過分頁列：6 個分頁橫向滾動、標題截斷、不破版。
 - **等風點頭才合回 `main`**（分支 `feat/multi-workspace`）；合之前記得 `git log main..feat/multi-workspace` 自己看一次。
-- **`runtime-tools.json` 只在 pi 進程啟動與每輪 `turn_end` 時寫**：從 GUI 按「重啟」或跑完一輪會更新，TUI 那邊不掛 gate 就不會寫，所以工具頁可能顯示舊快照（頁面上有寫快照時間）。
-- **工作區沒綁定時 pi 不會啟動** → 快照不會刷新，工具頁的「執行期」標記可能全是舊的。
-- `readonly` 目前只寫該會話的 gate 檔、不重啟 pi，所以工具宣告還在（gate 會擋）；要真的收掉工具要重啟，ADR-0003 寫的是重啟那條路。
+- **`runtime-tools.json` 現在是「每顆會話一份」且會在 `agent_start`／`agent_settled` 也寫**：
+  位置 `<app config>/runtime-tools/<id>-<hash8>.json`（由 `PI_DESKTOP_RUNTIME_FILE` 指定），
+  Rust 讀「最新寫入的那份」，新位置沒東西才退回舊位置（`<app config>/runtime-tools.json`、
+  `~/.pi/agent/runtime-tools.json`），**不跟舊檔比時間**（不然升上來後會被舊快照卡住）。
+  之前 GUI 一直看到舊快照的真因：extension 寫在 `gates/` 旁邊、Rust 讀 `agent_dir`，兩邊根本不同檔。
+- **工具頁有誠實的退路**：沒快照 → 「還沒有執行期快照」＋「重讀」＋（pi 沒跑時）「啟動 pi 並取快照」；
+  有快照但 pi 沒跑 → 「pi 沒在跑，快照不會更新」＋「重讀」／「啟動 pi 並刷新」；
+  快照超過 30 分也提醒。沒綁工作區時直接寫「先在左欄挑一個工作區」。
+- **`readonly` 現在會自動重啟 pi**：`--tools read` 只在 spawn 那一刻生效，光改 gate 檔收不掉工具宣告。
+  `setTier` 進出 readonly 就重啟一次（串流中就只在狀態列提醒「跑完再切一次」）。
+  實測：切 readonly → pid 換、`active` 只剩 `["read"]`；切回 full → `active` 回到 27。
 - 其餘等風派。
 
 ## 踩坑

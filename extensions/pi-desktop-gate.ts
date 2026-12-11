@@ -11,7 +11,8 @@
  *
  * 環境變數：
  *   PI_DESKTOP_WORKSPACE  工作區絕對路徑
- *   PI_DESKTOP_GATE_FILE  gate.json 路徑（內容：{ "tier": "readonly"|"confirm"|"full"|"unrestricted" }）
+ *   PI_DESKTOP_GATE_FILE  gate.json 路徑（內容：{ "tier": "readonly"|… }）
+ *   PI_DESKTOP_RUNTIME_FILE 執行期快照路徑（每顆會話一份；沒給就用 gate 檔隔壁）
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
@@ -21,6 +22,8 @@ type Tier = "readonly" | "confirm" | "full" | "unrestricted";
 
 const WORKSPACE = process.env.PI_DESKTOP_WORKSPACE ?? "";
 const GATE_FILE = process.env.PI_DESKTOP_GATE_FILE ?? "";
+/** 快照檔：Rust 會指定「每顆會話自己的那份」，避免多顆並行互相蓋掉 */
+const RUNTIME_FILE = process.env.PI_DESKTOP_RUNTIME_FILE ?? "";
 
 /** 唯讀模式放行的工具（其他一律拒絕） */
 const READ_ONLY_TOOLS = new Set([
@@ -132,7 +135,8 @@ export default function (pi: ExtensionAPI) {
    * 看不出這支擴展有沒有被 `settings.packages` 的 `-src/index.ts` 關掉，也抓不到
    * 執行期才註冊或 Proxy 包出來的工具（`ctx_*`、`web_search`）。只有 pi 自己知道。
    *
-   * 寫在 gate.json 隔壁（`runtime-tools.json`），GUI 讀不到就退回去用靜態掃描。
+   * 寫在 `gate.json` 隔壁（`runtime-tools.json`），或者 `PI_DESKTOP_RUNTIME_FILE`
+   * 指定的位置（多工作區並行時一顆會話一份）。GUI 讀不到就退回去用靜態掃描。
    */
   function writeRuntimeTools(): void {
     if (!GATE_FILE) return;
@@ -148,7 +152,7 @@ export default function (pi: ExtensionAPI) {
         active: pi.getActiveTools(),
         tools,
       };
-      const target = resolve(GATE_FILE, "..", "runtime-tools.json");
+      const target = RUNTIME_FILE || resolve(GATE_FILE, "..", "runtime-tools.json");
       writeFileSync(target, JSON.stringify(payload, null, 1), "utf8");
     } catch {
       // 快照寫失敗不該擋住任何事：GUI 那邊會繼續用靜態清單
@@ -157,6 +161,16 @@ export default function (pi: ExtensionAPI) {
 
   // 每次啟動／重載／換會話都重寫一份（工具集是那時候定案的）
   pi.on("session_start", () => {
+    writeRuntimeTools();
+  });
+
+  // 每輪開始／結束各寫一次：`active` 會隨 `setActiveTools`、擴展中途註冊、開關切換
+  // 而變；只寫 `turn_end` 的話，GUI 在使用者送出後的整輪過程都會看到舊狀態。
+  pi.on("agent_start", () => {
+    writeRuntimeTools();
+  });
+
+  pi.on("agent_settled", () => {
     writeRuntimeTools();
   });
 

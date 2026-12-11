@@ -244,3 +244,31 @@ activeSessionId: string | null
 實機證據：3 分頁重載後 2 休眠 1 活（pool 只剩活的那顆）；點休眠分頁 → 新 pid ＋歷史回來；
 中鍵關分頁 → 該 pid 消失；拖曳後 `settings.openTabs` 順序跟著變；開到 6 顆後第 7 個
 被擋下並跳 toast；700px 窄視窗 6 個分頁橫向滾動不破版。
+
+## 七、最後三條待辦（已清）
+
+### 1. 執行期快照老是舊的（真因：寫的和讀的不是同一個檔）
+- extension 用 `resolve(GATE_FILE, "..", "runtime-tools.json")`，第二期之後 gate 檔搬到
+  `<app config>/gates/`，快照就跟著跑去 `gates/runtime-tools.json`；
+  而 Rust 的 `read_runtime_snapshot()` 讀的是 `agent_dir()/runtime-tools.json` —— 兩邊不同檔，
+  GUI 永遠看到一份早就過期的東西（實測：畫面顯示 Dec 10 22:19，真正的檔案是 Dec 11 22:59）。
+- 修法：`rpc_open_session` 用 `PI_DESKTOP_RUNTIME_FILE` 指定**每顆會話自己的**快照檔
+  （`<app config>/runtime-tools/<id>-<hash8>.json`），Rust 讀「最新寫入的那份」；
+  舊位置（`<app config>/runtime-tools.json`、`~/.pi/agent/runtime-tools.json`）只在
+  新位置完全沒東西時才退回去讀，**不跟舊檔混在一起比 mtime**。
+- extension 寫入時機從 `session_start`／`turn_end` 擴到 `session_start`／`agent_start`／
+  `agent_settled`／`turn_end`，整輪過程都看得到現在的狀態。
+- 工具頁給三種誠實狀態：沒快照（「重讀」＋「啟動 pi 並取快照」）、快照但 pi 沒跑
+  （「pi 沒在跑，快照不會更新」）、快照超過 30 分（提醒）。沒綁工作區就寫「先在左欄挑一個工作區」。
+
+### 2. `readonly` 沒重啟 → 工具宣告還在
+- `--tools read` 只在 spawn 那一刻決定，光改 gate 檔只擋得住呼叫、收不掉宣告。
+- `RpcStore.setTier()`：進出 readonly 就 `start()` 重啟一次（串流中不改，狀態列提醒）。
+- 實測：`unrestricted` → `readonly`，pid 17592→11148，快照 `active` 從 27 支變 `["read"]`；
+  切回 `full`，pid 再換、`active` 回到 27。
+
+### 3. 工作區沒綁定 → pi 不啟動、快照不刷新
+- 已由上面的工具頁狀態處理（那一句「先在左欄挑一個工作區」就是它）。
+
+測試：`cargo test` 76 passed（新增 `tools::tests::newest_runtime_snapshot_wins`：驗
+「取最新寫入」、「新位置優先於舊位置」、「新位置空時退回舊位置」、「空快照不算有快照」）。
