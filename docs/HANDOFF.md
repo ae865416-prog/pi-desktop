@@ -51,6 +51,7 @@
 - **`readonly` 現在會自動重啟 pi**：`--tools read` 只在 spawn 那一刻生效，光改 gate 檔收不掉工具宣告。
   `setTier` 進出 readonly 就重啟一次（串流中就只在狀態列提醒「跑完再切一次」）。
   實測：切 readonly → pid 換、`active` 只剩 `["read"]`；切回 full → `active` 回到 27。
+- **下一個任務（尚未動工）：分頁拖出成獨立視窗／拖回合併**。規格、現況盤點、多視窗同步方案與踩坑全在 `docs/plan-detached-windows.md`，下一個視窗直接從那份的分期 0 開工（先補 `capabilities/default.json` 的 `detached-*`，不然新視窗 invoke 全被擋）。
 - 其餘等風派。
 
 ## 踩坑
@@ -61,7 +62,7 @@
 
 ## 索引
 
-- 決策：`docs/adr/`；能力中心原始需求與盤點：`docs/plan-capability-center.md`；多媒體規格：`docs/plan-media-dragdrop.md`；**多工作區並行架構（最終項目）：`docs/plan-multi-workspace.md`**。
+- 決策：`docs/adr/`；能力中心原始需求與盤點：`docs/plan-capability-center.md`；多媒體規格：`docs/plan-media-dragdrop.md`；多工作區並行架構：`docs/plan-multi-workspace.md`；**分頁獨立視窗（下一個任務）：`docs/plan-detached-windows.md`**。
 - 驗收腳本：`scripts/check-models.mjs [level]`、`scripts/check-gate.mjs readonly|confirm|full "<prompt>"`；探針：`scripts/README.md`。暫存、截圖、log 一律丟 `tmp/`。
 - 實機驗證走 CDP：`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222 npx tauri dev`（直接跑 exe 不生效），`node scripts/cdp.mjs '<js>'` 跑 `Runtime.evaluate`；前端狀態直接看 `window.__pi`（`sessions.all` 每顆的 key／workspace／running／pid／items、`sessions.activeId`）。
 - 正式版 exe：`npx tauri build --no-bundle`（產物 `src-tauri/target/release/pi-desktop.exe`）。
