@@ -386,9 +386,6 @@ fn attachments_of(file: &Path) -> Vec<PathBuf> {
 
 /// 刪一個會話：`.jsonl`、ACP 側車、子代理紀錄全部丟資源回收桶（ADR-0004：不用 remove）。
 ///
-/// 最後一段是「工作區資料夾」：`sessions/` 底下每個工作區一個資料夾，刪掉最後一顆
-/// 會話之後它就變空殼。留著沒意義（清單也查不到東西），所以**真的空了**才一起丟。
-///
 /// 回傳實際丟進回收桶的項目數；任何一項失敗都回錯誤（其餘的還是照丟，不中斷）。
 #[tauri::command]
 pub fn delete_session(workspace: String, path: String) -> Result<u32, String> {
@@ -404,46 +401,11 @@ pub fn delete_session(workspace: String, path: String) -> Result<u32, String> {
             Err(e) => failed.push(format!("{}（{e}）", target.display())),
         }
     }
-    // 會話本體走了之後才輪到外層資料夾：這裡一定重讀一次目錄，
-    // 同一工作區還有別的會話就不會空，自然不會被動到。
-    if let Some(root) = sessions_root() {
-        if let Some(dir) = emptied_workspace_dir(&file, &root) {
-            match trash::delete(&dir) {
-                Ok(()) => trashed += 1,
-                Err(e) => failed.push(format!("{}（{e}）", dir.display())),
-            }
-        }
-    }
     if failed.is_empty() {
         Ok(trashed)
     } else {
         Err(format!("這些沒能丟進資源回收桶：{}", failed.join("、")))
     }
-}
-
-/// 兩個路徑是不是同一個資料夾（Windows 不分大小寫、也吃 `/` 與 `\` 兩種寫法）。
-fn same_dir(a: &Path, b: &Path) -> bool {
-    match (fs::canonicalize(a), fs::canonicalize(b)) {
-        (Ok(left), Ok(right)) => left == right,
-        _ => a == b,
-    }
-}
-
-/// 會話刪完之後，外層「工作區資料夾」是不是空了、可以一起丟回收桶。
-///
-/// 條件故意寫死：必須是 `sessions/` 的**直接子目錄**（根目錄本身永不動），
-/// 而且目錄裡真的一個項目都不剩（連隱藏檔也算數）。任何一項不符就回 `None`。
-fn emptied_workspace_dir(file: &Path, root: &Path) -> Option<PathBuf> {
-    let dir = file.parent()?;
-    let parent = dir.parent()?;
-    if !same_dir(parent, root) {
-        return None;
-    }
-    let mut entries = fs::read_dir(dir).ok()?;
-    if entries.next().is_some() {
-        return None;
-    }
-    Some(dir.to_path_buf())
 }
 
 /// 改會話名稱：往會話檔尾接一筆 `session_info`（pi 的 `/name` 就是這樣寫的）
@@ -668,33 +630,6 @@ mod tests {
     }
 
     #[test]
-    fn emptied_workspace_dir_only_when_really_empty() {
-        let root = scratch("empty-root");
-        let dir = root.join(workspace_key("D:\\x"));
-        fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("2026-01-01T00-00-00Z_abc.jsonl");
-        fs::write(&file, "{}\n").unwrap();
-
-        // 同一工作區還有別的會話 → 不丟（不能把別人的家帶走）
-        assert!(emptied_workspace_dir(&file, &root).is_none());
-
-        fs::remove_file(&file).unwrap();
-        // 真的空了 → 回那個資料夾，呼叫端才拿去 trash::delete
-        assert_eq!(emptied_workspace_dir(&file, &root), Some(dir.clone()));
-
-        // sessions/ 根目錄本身的檔（不是工作區夾裡的）永不丟
-        let at_root = root.join("2026-01-01T00-00-00Z_root.jsonl");
-        fs::write(&at_root, "{}\n").unwrap();
-        assert!(emptied_workspace_dir(&at_root, &root).is_none());
-
-        // 殘留任何東西（連空子資料夾都算）就不丟
-        fs::create_dir_all(dir.join("leftover")).unwrap();
-        assert!(emptied_workspace_dir(&file, &root).is_none());
-
-        fs::remove_dir_all(&root).ok();
-    }
-
-    #[test]
     #[ignore = "會真的丟到資源回收桶，要驗收時自己跑 --ignored"]
     fn delete_session_trashes_the_whole_package() {
         let root = scratch("trash-root");
@@ -718,7 +653,7 @@ mod tests {
         .unwrap();
 
         let trashed = delete_session(ws.clone(), file.to_string_lossy().to_string()).unwrap();
-        assert_eq!(trashed, 4, "側車 + 子代理紀錄 + 本體 + 空掉的工作區資料夾");
+        assert_eq!(trashed, 3);
         assert!(!file.exists());
         assert!(!sidecar.exists());
         assert!(!artifacts.exists());
