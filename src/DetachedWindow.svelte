@@ -8,7 +8,9 @@
    */
   import { onMount } from "svelte";
   import Minimize2 from "@lucide/svelte/icons/minimize-2";
+  import Layers from "@lucide/svelte/icons/layers";
   import { listen } from "@tauri-apps/api/event";
+  import { invoke } from "@tauri-apps/api/core";
   import CenterPane from "$lib/components/app/CenterPane.svelte";
   import RightPane from "$lib/components/app/RightPane.svelte";
   import Toaster from "$lib/components/app/Toaster.svelte";
@@ -16,14 +18,30 @@
   import { rpc } from "$lib/rpc.svelte.js";
   import { sessions } from "$lib/sessions.svelte.js";
   import { settings } from "$lib/settings.svelte.js";
+  import { onTabsChanged, type TabSummary } from "$lib/tabsSync.js";
+  import { toasts } from "$lib/toast.svelte.js";
   import { shellSessionId } from "$lib/windowShell.js";
-  import { DOCK_PREVIEW_EVENT, dockSession, type DockPreviewPayload } from "$lib/windows.js";
+  import {
+    DOCK_PREVIEW_EVENT,
+    detachSession,
+    dockSession,
+    focusDetached as focusDetachedWindow,
+    listDetached,
+    type DockPreviewPayload,
+  } from "$lib/windows.js";
 
   /** 接管結果：null＝還在接、true＝接到了、false＝那顆進程已經沒了 */
   let attached = $state<boolean | null>(null);
   let docking = $state(false);
   /** 拖到主視窗分頁列旁邊了（Rust 算好熱區才通知） */
   let dropReady = $state(false);
+  /** 主視窗廣播過來的分頁清單（標題用） */
+  let summaries = $state<TabSummary[]>([]);
+  /** 切換器：池裡活著的會話／現在各自住在哪裡 */
+  let alive = $state<string[]>([]);
+  let liveDetached = $state<string[]>([]);
+  let switcherOpen = $state(false);
+  let switching = $state(false);
 
   onMount(() => {
     if (!shellSessionId) {
@@ -42,7 +60,60 @@
     void listen<DockPreviewPayload>(DOCK_PREVIEW_EVENT, (event) => {
       if (event.payload?.sessionId === shellSessionId) dropReady = Boolean(event.payload?.inside);
     });
+    // 主視窗的分頁清單（切換器要有標題才看得懂誰是誰）
+    void onTabsChanged((tabs) => {
+      summaries = tabs;
+    });
   });
+
+  /** 開面板／切換前對帳：只有真的在跑的會話能被搬過來 */
+  async function refreshPool(): Promise<void> {
+    const [status, detached] = await Promise.all([
+      invoke<{ sessionId: string; alive: boolean }[]>("rpc_pool_status").catch(() => []),
+      listDetached().catch(() => []),
+    ]);
+    alive = status.filter((entry) => entry.alive).map((entry) => entry.sessionId);
+    liveDetached = detached.map((entry) => entry.sessionId);
+  }
+
+  async function toggleSwitcher(): Promise<void> {
+    switcherOpen = !switcherOpen;
+    if (switcherOpen) await refreshPool();
+  }
+
+  function labelFor(key: string): string {
+    const summary = summaries.find((entry) => entry.key === key);
+    const title = summary?.title?.trim();
+    if (title) return title;
+    const workspace = summary?.workspace?.split(/[\\/]/).filter(Boolean).pop();
+    return workspace ? `${key} · ${workspace}` : key;
+  }
+
+  /**
+   * 換到另一顆會話。
+   *
+   * - 它已經在別的獨立視窗：把那顆叫到前景（不搬，兩顆都留著）。
+   * - 它還在主視窗分頁列：先把它外移成新視窗，再把自己收回主視窗（進程都不重開）。
+   */
+  async function switchTo(key: string): Promise<void> {
+    if (!shellSessionId || key === shellSessionId || switching) return;
+    switching = true;
+    try {
+      if (liveDetached.includes(key)) {
+        await focusDetachedWindow(key);
+        switcherOpen = false;
+        return;
+      }
+      const summary = summaries.find((entry) => entry.key === key);
+      await detachSession(key, undefined, { memoryKey: summary?.sessionFile ?? null });
+      // 自己回主視窗：這個 webview 會被後端 destroy，之後的事交給新視窗
+      await dockSession(shellSessionId);
+    } catch (e) {
+      toasts.show(e instanceof Error ? e.message : String(e), "error");
+    } finally {
+      switching = false;
+    }
+  }
 
   const workspace = $derived(rpc.workspace ?? "");
   const title = $derived(workspace.split(/[\\/]/).filter(Boolean).pop() ?? "獨立視窗");
@@ -82,6 +153,39 @@
         <span class="text-emerald-600 dark:text-emerald-300">
           對準了 —— 放開滑鼠就合併
         </span>
+      {/if}
+      <Button variant="ghost" size="sm" class="h-6 gap-1 px-2 text-xs" onclick={toggleSwitcher}>
+        <Layers class="size-3" />
+        切換
+      </Button>
+      {#if switcherOpen}
+        <div
+          class="fixed right-2 top-9 z-50 w-72 overflow-hidden rounded-md border border-border bg-popover text-popover-foreground shadow-md"
+        >
+          <div class="border-b border-border px-2 py-1 text-[11px] text-muted-foreground">
+            換一顆會話到這個視窗
+          </div>
+          <div class="max-h-64 overflow-y-auto p-1">
+            {#if alive.filter((key) => key !== shellSessionId).length === 0}
+              <div class="px-2 py-2 text-[11px] text-muted-foreground">
+                沒有其他在跑的會話（回主視窗點醒一顆）
+              </div>
+            {/if}
+            {#each alive.filter((key) => key !== shellSessionId) as key (key)}
+              <button
+                type="button"
+                class="flex w-full items-center gap-2 rounded px-2 py-1 text-left text-xs hover:bg-accent disabled:opacity-50"
+                disabled={switching}
+                onclick={() => void switchTo(key)}
+              >
+                <span class="truncate">{labelFor(key)}</span>
+                {#if liveDetached.includes(key)}
+                  <span class="ml-auto shrink-0 text-[10px] text-muted-foreground">獨立視窗</span>
+                {/if}
+              </button>
+            {/each}
+          </div>
+        </div>
       {/if}
       <Button variant="ghost" size="sm" class="h-6 gap-1 px-2 text-xs" onclick={dock} disabled={docking}>
         <Minimize2 class="size-3" />

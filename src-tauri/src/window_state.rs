@@ -1,18 +1,24 @@
 //! 視窗位置／大小記憶：關掉程式前把幾何存到 `<app_config_dir>/window.json`，下次啟動還原。
+//! 獨立視窗（detach）另外存一份 `detached.json`：以 `sessionId` 為鍵，記住「這顆會話
+//! 上次被拖到哪裡、開多大」，下次再外移就擺回原位（HANDOFF 第 2 項）。
 //!
 //! 座標與尺寸都用**實際像素**（physical），跟 `tauri.conf.json` 的邏輯像素不同層級；
 //! 換了 DPI 或螢幕的環境下還原位置會以「左上角是否還落在某顆螢幕上」為門檻，
 //! 落空就交回 `tauri.conf.json` 的預設值（ADR-0007），不要去猜。
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewWindow, WindowEvent};
 
 const FILE: &str = "window.json";
+const DETACHED_FILE: &str = "detached.json";
+/// 記住幾個獨立視窗的幾何就夠了；超過就砍最久沒動到的（避免檔案長翅膀）
+const DETACHED_MAX: usize = 24;
 /// 拖曳／調整大小會連發事件，這個間隔內的儲存併成一次
 const SAVE_EVERY: Duration = Duration::from_millis(600);
 
@@ -214,6 +220,140 @@ pub fn watch(window: &WebviewWindow) {
     });
 }
 
+// ───────────────────────── 獨立視窗的幾何 ─────────────────────────
+
+/// 一顆獨立視窗上次的位置與大小（實際像素）。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DetachedGeometry {
+    #[serde(rename = "sessionId")]
+    pub session_id: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// 節流用的時間戳表（以 sessionId 為鍵；主視窗那張是 `WindowStateStore`，兩邊不共用）。
+fn detached_saves() -> &'static Mutex<HashMap<String, Instant>> {
+    static TABLE: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    TABLE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn detached_path(app: &AppHandle) -> Option<PathBuf> {
+    Some(app.path().app_config_dir().ok()?.join(DETACHED_FILE))
+}
+
+/// 讀全部紀錄。檔案不存在／壞掉都當成空的，不要讓視窗開不起來。
+pub fn load_detached(app: &AppHandle) -> Vec<DetachedGeometry> {
+    let Some(path) = detached_path(app) else {
+        return Vec::new();
+    };
+    let Ok(raw) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn save_detached(app: &AppHandle, list: &[DetachedGeometry]) -> Result<(), String> {
+    let Some(path) = detached_path(app) else {
+        return Err("找不到設定目錄".to_string());
+    };
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("建立設定目錄失敗：{e}"))?;
+    }
+    let body =
+        serde_json::to_string_pretty(list).map_err(|e| format!("序列化獨立視窗幾何失敗：{e}"))?;
+    fs::write(path, format!("{body}\n")).map_err(|e| format!("寫入 detached.json 失敗：{e}"))
+}
+
+/// 這場會話上次在哪裡。純讀檔，呼叫端自己決定要不要信（螢幕拔掉就落空）。
+pub fn detached_geometry(app: &AppHandle, session_id: &str) -> Option<DetachedGeometry> {
+    load_detached(app)
+        .into_iter()
+        .find(|geometry| geometry.session_id == session_id)
+}
+
+/// 同一顆會話只留一筆，超過上限就砍最舊的。抽成純函式方便測試。
+pub fn upsert_geometry(list: &mut Vec<DetachedGeometry>, geometry: DetachedGeometry) {
+    list.retain(|entry| entry.session_id != geometry.session_id);
+    list.push(geometry);
+    if list.len() > DETACHED_MAX {
+        let overflow = list.len() - DETACHED_MAX;
+        list.drain(..overflow);
+    }
+}
+
+/// 記住這次的位置尺寸（節流由呼叫端決定）。
+pub fn remember_detached(app: &AppHandle, geometry: DetachedGeometry) {
+    let mut list = load_detached(app);
+    upsert_geometry(&mut list, geometry);
+    if let Err(error) = save_detached(app, &list) {
+        #[cfg(debug_assertions)]
+        crate::logln!("[window] 存獨立視窗幾何失敗：{error}");
+        #[cfg(not(debug_assertions))]
+        let _ = &error;
+    }
+}
+
+/// 忘掉一顆會話的位置（目前沒地方呼叫：關分頁時刻意保留，讓同一顆 sessionFile
+/// 之後重開還能擺回原位；真的需要清就從這裡叫）。
+pub fn forget_detached(app: &AppHandle, session_id: &str) {
+    let mut list = load_detached(app);
+    let before = list.len();
+    list.retain(|entry| entry.session_id != session_id);
+    if list.len() != before {
+        let _ = save_detached(app, &list);
+    }
+}
+
+/// 讀獨立視窗的現況。最大化時不記（位置没意義、尺寸會是整個螢幕）。
+fn capture_detached(window: &WebviewWindow, session_id: &str) -> Option<DetachedGeometry> {
+    if window.is_maximized().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
+        return None;
+    }
+    let position = window.outer_position().ok()?;
+    let size = window.inner_size().ok()?;
+    Some(DetachedGeometry {
+        session_id: session_id.to_string(),
+        x: position.x,
+        y: position.y,
+        width: size.width,
+        height: size.height,
+    })
+}
+
+fn save_detached_now(window: &WebviewWindow, session_id: &str) {
+    if let Some(geometry) = capture_detached(window, session_id) {
+        remember_detached(window.app_handle(), geometry);
+    }
+}
+
+fn save_detached_throttled(window: &WebviewWindow, session_id: &str) {
+    if let Ok(mut table) = detached_saves().lock() {
+        if table
+            .get(session_id)
+            .is_some_and(|at| at.elapsed() < SAVE_EVERY)
+        {
+            return;
+        }
+        table.insert(session_id.to_string(), Instant::now());
+    }
+    save_detached_now(window, session_id);
+}
+
+/// 掛上獨立視窗的幾何監聽（`detach_session` 建好視窗後呼叫）。
+///
+/// 跟主視窗的 `watch` 分開：這裡不寫 `window.json`，不會把主視窗的幾何蓋掉。
+pub fn watch_detached(window: &WebviewWindow, session_id: &str) {
+    let handle = window.clone();
+    let id = session_id.to_string();
+    window.on_window_event(move |event| match event {
+        WindowEvent::Moved(_) | WindowEvent::Resized(_) => save_detached_throttled(&handle, &id),
+        WindowEvent::Destroyed => save_detached_now(&handle, &id),
+        _ => {}
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,5 +408,44 @@ mod tests {
         assert!(!is_reachable(&state(3000, 200), &monitors));
         // 負座標且完全在螢幕外
         assert!(!is_reachable(&state(-2000, -1200), &monitors));
+    }
+
+    fn geometry(session_id: &str, x: i32) -> DetachedGeometry {
+        DetachedGeometry {
+            session_id: session_id.to_string(),
+            x,
+            y: 0,
+            width: 920,
+            height: 760,
+        }
+    }
+
+    #[test]
+    fn geometry_upsert_keeps_one_entry_per_session() {
+        let mut list = Vec::new();
+        upsert_geometry(&mut list, geometry("s1", 10));
+        upsert_geometry(&mut list, geometry("s2", 20));
+        upsert_geometry(&mut list, geometry("s1", 99));
+        assert_eq!(list.len(), 2);
+        let s1 = list.iter().find(|g| g.session_id == "s1").unwrap();
+        assert_eq!(s1.x, 99, "同一顆會話要覆蓋成最新位置，不是多一筆");
+    }
+
+    #[test]
+    fn geometry_upsert_drops_the_oldest_beyond_the_cap() {
+        let mut list = Vec::new();
+        for index in 0..(DETACHED_MAX + 3) {
+            upsert_geometry(&mut list, geometry(&format!("s{index}"), index as i32));
+        }
+        assert_eq!(list.len(), DETACHED_MAX);
+        assert!(
+            !list.iter().any(|g| g.session_id == "s0"),
+            "最久沒動到的那筆要先被砍"
+        );
+        assert!(
+            !list.iter().any(|g| g.session_id == "s2"),
+            "溢出的任三筆（s0／s1／s2）都要先被砍"
+        );
+        assert!(list.iter().any(|g| g.session_id == "s3"));
     }
 }

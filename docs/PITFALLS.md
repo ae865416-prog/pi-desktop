@@ -83,3 +83,14 @@
 - **拖曳的「交給作業系統」寫法**：要 Chrome 那種「越線就生視窗還抓著拖」，就在 `detach_session` 建完視窗後丟一條執行緒 `sleep(90ms)` 再 `window.start_dragging()` —— `start_dragging()` 會進 OS 的 modal move loop，**不能**在命令執行緒直接叫（invoke 會等到放手才回來）。另外新視窗要**先種進 `DockTracker`**（用 `outer_position`／`outer_size`），停靠判定只看那張表，只靠 `Moved` 事件的話剛建好的視窗等於不存在，游標進熱區永遠不亮綠框。
 - **停靠候選條件不要綁「游標壓在標題帶」**：Windows 拖視窗時 `Moved` 會晚到、抓點也常在標題列偏下方，嚴格條件實機幾乎不成立。改成「聚焦 or 300ms 內有 `Moved`」＋「只剩一顆獨立視窗時直接當它」，真正合併仍由 `down→up` 把關，所以 hover 只會亮框不會誤吞。
 - **驗收腳本不要動使用者的滑鼠**：`SetCursorPos`／`mouse_event` 會把游標從人手上搶走（真的被抱怨過）。CDP 的合成 `PointerEvent`／`invoke` 就足以驗 detach／dock 的邏輯；只有「真游標進熱區」那條模擬不了（Rust 讀 `GetCursorPos`），交給 `cargo test --lib windows::` 的 `cursor_in_zone`／`is_dragging_window` ＋人工三秒確認。同理別用腳本叫前景或關視窗。
+- **幾何記憶的鍵一定要用 `sessionFile`／`sessionPath`，不能拿 `sessionId`**：`s1`／`s2` 每次啟動都重編，拿它存 `detached.json` 的話「重開程式擺回原位」永遠對不上（同一次執行內外移／收回會對得上，所以 dev 很容易誤判已經好了）。`detach_session` 的 `memoryKey` 就是為此存在。
+- **`cargo build --release` 編出來的 exe 不是「正式版」**：Tauri 用 build script 的 `TAURI_ENV_*` 決定載 `devUrl` 還是 `frontendDist`，只跑 cargo 會載到 `http://localhost:1420`（vite 沒開就是白畫面）。要驗正式版就 `npx tauri build --no-bundle`，別繞過它的 build script。
+- **`#[tauri::command]` 的參數上不能放 `///`**：doc comment 展開成 `#[doc]` 屬性，編譯器直接擋 `allow, cfg, cfg_attr, deny, expect, forbid, and warn are the only allowed built-in attributes`。說明寫在函式 doc 或換成 `//`。
+- **重啟還原的兩張清單不要混在一起**：`detachedIds` 是後端廣播的「現在真的有視窗」，會被整份覆寫；「上次在哪、這次還沒醒」要用另一個 `parkedIds` 自己存。混著用的症狀是畫面重整一次，獨立視窗入口就全消失了（`showsTabStrip` 跟著變 false，連拖回合併的熱區都關掉）。
+
+## 驗收環境
+
+- **兩個 `pi-desktop.exe` 同時開會撞 WebView2**：同一份 user data folder 的第二顆會在建 webview 時直接 panic `HRESULT(0x8007139F) 群組或資源不是處在執行要求操作的正確狀態`。驗收要自己開一顆時，給它獨立 profile：`WEBVIEW2_USER_DATA_FOLDER=<某個空資料夾>`（順便讓接受測的 exe 不污染真的 `localStorage`／`settings.openTabs`）。
+- **正式版 exe 也吃 CDP 環境變數**：`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222` 對 release 一樣有效，不必開 `tauri dev`。
+- **`window.__pi` 在正式建置不存在**：`import.meta.env.DEV` 會把整段除錯橋 tree-shake 掉，`scripts/detach-probe.mjs` 在 release 上是啞的（`Cannot read properties of undefined (reading 'sessions')`）。改用 `__TAURI_INTERNALS__.invoke` 直接打後端命令，見 `scripts/release-probe.mjs`。
+- **exe 被自己開著就編不動**：`LNK1104: 無法開啟檔案 …pi_desktop.exe` 就是輸出檔被執行中的進程鎖住。別去殺別人的 exe，改 `CARGO_TARGET_DIR=src-tauri/target/verify npx tauri build --no-bundle` 編到旁邊去驗。

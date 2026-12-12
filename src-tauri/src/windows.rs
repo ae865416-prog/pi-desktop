@@ -260,6 +260,9 @@ pub async fn detach_session(
     x: Option<f64>,
     y: Option<f64>,
     follow: Option<bool>,
+    // 幾何記憶的穩定鍵：用 `sessionFile`（jsonl 路徑）活過重啟，
+    // 省略就用 `session_id`（同一次執行間外移／收回也對得上）
+    memory_key: Option<String>,
 ) -> Result<String, String> {
     let session_id = session_id.trim().to_string();
     if session_id.is_empty() {
@@ -268,6 +271,10 @@ pub async fn detach_session(
     if !session_alive(&pool, &session_id) {
         return Err(format!("會話 {session_id} 沒在跑，先開起來再外移"));
     }
+    let memory_key = memory_key
+        .map(|key| key.trim().to_string())
+        .filter(|key| !key.is_empty())
+        .unwrap_or_else(|| session_id.clone());
 
     let label = label_for(&session_id);
 
@@ -289,6 +296,32 @@ pub async fn detach_session(
         .unwrap_or(1.0);
 
     let follow_drag = follow.unwrap_or(false);
+    let monitors = monitor_rects(&app);
+
+    // 上次這顆會話被拖到哪裡、開多大：能搆到螢幕才信，拔螢幕就退回預設（ADR-0007）
+    let memory = crate::window_state::detached_geometry(&app, &memory_key);
+    let memory_position = memory.as_ref().and_then(|geometry| {
+        let remembered = crate::window_state::WindowState {
+            x: geometry.x,
+            y: geometry.y,
+            width: geometry.width,
+            height: geometry.height,
+            maximized: false,
+        };
+        crate::window_state::is_reachable(&remembered, &monitors)
+            .then_some((geometry.x, geometry.y))
+    });
+    let size_physical = memory
+        .as_ref()
+        .map(|geometry| (geometry.width, geometry.height))
+        .filter(|(width, height)| {
+            *width >= (MIN_WIDTH * scale).round() as u32 && *height >= (MIN_HEIGHT * scale).round() as u32
+        })
+        .unwrap_or((
+            (DEFAULT_WIDTH * scale).round() as u32,
+            (DEFAULT_HEIGHT * scale).round() as u32,
+        ));
+
     let preferred = match (x, y) {
         (Some(px), Some(py)) => {
             let offset = if follow_drag {
@@ -301,35 +334,33 @@ pub async fn detach_session(
             let half = ((DEFAULT_WIDTH * scale) / 2.0).round() as i32;
             (center.0 - half, center.1 - offset)
         }
-        _ => {
-            let origin = app
-                .get_webview_window("main")
+        _ => memory_position.unwrap_or_else(|| {
+            app.get_webview_window("main")
                 .and_then(|w| w.outer_position().ok())
                 .map(|p| (p.x + CASCADE, p.y + CASCADE))
-                .unwrap_or((0, 0));
-            origin
-        }
+                .unwrap_or((0, 0))
+        }),
     };
 
-    let monitors = monitor_rects(&app);
-    let size_physical = (
-        (DEFAULT_WIDTH * scale).round() as u32,
-        (DEFAULT_HEIGHT * scale).round() as u32,
-    );
     let (px, py) = fit_inside(preferred, size_physical, &monitors);
-    // builder 的 position 是邏輯座標，換回去
+    // builder 的 position／size 都是邏輯座標，換回去
     let logical_x = px as f64 / scale;
     let logical_y = py as f64 / scale;
+    let logical_width = size_physical.0 as f64 / scale;
+    let logical_height = size_physical.1 as f64 / scale;
 
     let window = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(app_url(&session_id).into()))
         .title(format!("Pi desktop — {session_id}"))
-        .inner_size(DEFAULT_WIDTH, DEFAULT_HEIGHT)
+        .inner_size(logical_width, logical_height)
         .min_inner_size(MIN_WIDTH, MIN_HEIGHT)
         .position(logical_x, logical_y)
         .focused(true)
         .build()
         .map_err(|e| format!("開獨立視窗失敗：{e}"))?;
     crate::logln!("[windows] window built {label}");
+
+    // 記住這顆獨立視窗的幾何（拖到哪裡、開多大），下次外移擺回原位
+    crate::window_state::watch_detached(&window, &memory_key);
 
     // 把新視窗先種進 tracker：停靠判定看的是這張表，沒種就等於「這顆不存在」，
     // 游標一進熱區永遠不會亮綠框（因為剛建好的視窗還沒收到任何 Moved）。

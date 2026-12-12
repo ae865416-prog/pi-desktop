@@ -540,6 +540,8 @@ pub fn rpc_close_session(pool: State<'_, RpcPool>, session_id: Option<String>) -
         let _ = session.child.kill();
         let _ = session.child.wait();
     }
+    // 刻意**不**清 detached.json：同一顆會話（sessionFile）之後再開，位置還能沿用，
+    // 靠 DETACHED_MAX 自動汰舊就夠。
     Ok(())
 }
 

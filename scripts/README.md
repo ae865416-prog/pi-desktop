@@ -10,6 +10,10 @@
   - `state` 看 tabs／ghosts／active／pool／list_detached；`prepare [--tabs N]` 把 N 顆分頁跑起來；`dockall` 清場。
   - `smoke` 外移→收回並比對 pid（最常用）；`instant` 用合成 pointer 事件驗「越線 28px 還沒放開就外移」；`preview` 只驗綠色停靠框的渲染（emit `dock://preview`）。
   - 游標真的進熱區那條**後台模擬不了**（Rust 讀真實 `GetCursorPos`）：行為由 `cargo test --lib windows::`（`cursor_in_zone`／`is_dragging_window`）釘住，手感請人工拖三秒。
+- `release-probe.mjs <state|smoke|ui|dockall>` — **正式版**的 detach／dock 驗收。`detach-probe.mjs` 靠 `window.__pi`，正式建置那個除錯橋會被 `import.meta.env.DEV` tree-shake 掉，所以在 release 上是啞的；這支改走 `__TAURI_INTERNALS__.invoke` 直接打後端命令，dev／release 都能跑。同樣全程後台。
+  - release exe **也吃** `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222`，不必開 tauri dev。
+  - `smoke` 開會話→外移→收回，驗 pid 全程不變；`ui` 檢 detached 視窗真的 render 出東西（title／HTML 長度／console error）；`geometry` 塞一筆 `detached.json` 再外移，驗位置尺寸有沒有擺回來（驗完把檔還原）；`switch` 在 detach 視窗的切換選單點另一顆，驗「它搬進來、自己收回、pid 不變」；`dockall` 清場。
+  - 注意：`smoke`／`ui` 用 `rpc_open_session` 直接開會話，前端 store 不認識那顆，所以 detached 視窗會顯示「待命」——這是驗收手段的限制，不是 bug；要驗 UI 真的接上進程得從前端操作。
 - `win-probe.ps1 -Action titles|rects [-Title "Pi desktop"]` — **唯讀**的 win32 視窗探測：列出所有可見視窗（JSON 寫 `tmp/win-titles.json`，UTF-8 無 BOM）或量某個標題完全相等的視窗矩形。刻意沒有「搬視窗／叫前景／送滑鼠／關視窗」：滑鼠與焦點是使用者共用的，而比對標題送 `WM_CLOSE` 會連正在跑的終端機一起關掉（已踩過兩次）。
 
 ## 對 headless chrome（`--remote-debugging-port=9223`，開 `http://localhost:1420/`）

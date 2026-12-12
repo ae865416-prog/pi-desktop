@@ -12,7 +12,10 @@
   - 前端：pointer events + `setPointerCapture`；**28px** 越線即刻外移（不等放開）；ghost／分頁列顯示看 `detachedIds`。
   - 新視窗建立時**同時種進 `DockTracker`**（否則剛生的視窗在停靠判定裡不存在）。
   - 實機證據：真滑鼠拖 44px 未放開 → 新 target + `start_dragging`；拖回分頁列 → 綠框 → 放開合併，pid 不變；hover 只亮框不合併。
-- ⏭ 剩下：風實機再摸一次手感；`npx tauri build --no-bundle` 出正式版。
+- ✅ **正式版驗過**：`scripts/release-probe.mjs`（`smoke`／`ui`／`geometry`／`switch`）全綠；手感人工驗過。
+- ✅ **幾何與還原**：`window_state.rs` 的 `detached.json`（鍵＝`sessionFile`）記位置尺寸；`settings.openTabs[].detached` ＋ `sessions.parkedIds` ＋ `restoreDetached()`（最多自動擺回 2 颗）。
+- ✅ **獨立視窗切換會話**：頂部「切換」選單（`tabsSync.ts` 廣播＋`rpc_pool_status`）；選主視窗那顆＝先 detach 它再 dock 自己。
+- ⏭ 剩下：跨視窗**拖曳**分頁進獨立視窗（目前只能用選單換）、多螢幕／混 DPI、小收尾（標題顯示會話名等）。
 
 ---
 

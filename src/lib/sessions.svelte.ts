@@ -15,6 +15,7 @@ import { invoke } from "@tauri-apps/api/core";
 
 import { bindActiveSession, bindViewedCheck } from "$lib/active.js";
 import { RpcStore } from "$lib/rpcSession.svelte.js";
+import { publishTabs } from "$lib/tabsSync.js";
 import { settings } from "$lib/settings.svelte.js";
 import { toasts } from "$lib/toast.svelte.js";
 import { cleanWorkspacePath } from "$lib/utils.js";
@@ -32,6 +33,8 @@ import { listen } from "@tauri-apps/api/event";
 
 /** 跟 Rust 的 `MAX_SESSIONS` 對齊：前端先擋，不要等後端回錯字串 */
 export const MAX_SESSIONS = 6;
+/** 開程式時最多自動擺回幾顆獨立視窗（不要一次 spawn 一批 pi，其餘留在 ghost 等點） */
+export const MAX_DETACHED_RESTORE = 2;
 
 class SessionsStore {
   /** key → runtime。包在 `$state` 裡，增刪才會觸發畫面重算 */
@@ -41,6 +44,16 @@ class SessionsStore {
   activeId = $state<string | null>(null);
   /** 現在住在獨立視窗的會話（不在分頁列上，改畫成 ghost 分頁） */
   detachedIds = $state<string[]>([]);
+  /**
+   * 上次住在獨立視窗、這次啟動還沒醒來的會話（HANDOFF 第 2 項）。
+   *
+   * app 重開後後端沒有留下任何 detached 視窗，這些分頁只存在於 settings 裡；
+   * 先當 ghost 躺著，等 `restoreDetached()` 自動擺回來、或使用者點它才醒。
+   * 跟 `detachedIds` 分開放是因為後者由後端廣播全量覆寫，還會把「過去的視窗」洗掉。
+   */
+  parkedIds = $state<string[]>([]);
+  /** 上一次廣播出去的分頁清單（沒變就不重發） */
+  #lastTabsSignature = "";
   #seq = 0;
 
   constructor() {
@@ -61,6 +74,10 @@ class SessionsStore {
     // 主視窗要知道「哪些會話已經搬到獨立視窗」（別再幫它們渲染記錄、分頁也不能畫）
     onDetachedChange((ids) => {
       this.detachedIds = ids;
+      // 後端已經開好的視窗優先：同一個 key 不要同時算 parked 又算 detached
+      if (this.parkedIds.length > 0) {
+        this.parkedIds = this.parkedIds.filter((key) => !ids.includes(key));
+      }
       // 正在看的那顆被搬走了：換看下一個還留在主視窗的分頁
       if (this.activeId && ids.includes(this.activeId)) {
         this.activeId = this.openSessions[0]?.key ?? null;
@@ -68,10 +85,11 @@ class SessionsStore {
     });
     void watchDetachedWindows();
     void this.#bindDock();
-    // 分頁清單變動就寫回 settings（關掉程式下次還原）
+    // 分頁清單變動就寫回 settings（關掉程式下次還原），順便廣播給獨立視窗的切換器
     $effect.root(() => {
       $effect(() => {
         this.#persistTabs();
+        this.#publishTabs();
       });
     });
   }
@@ -90,12 +108,17 @@ class SessionsStore {
 
   /** 真的被開過的會話（分頁列只看這個；還沒啟動的空殼不算） */
   get openSessions(): RpcStore[] {
-    return this.all.filter((store) => store.opened && !this.detachedIds.includes(store.key));
+    return this.all.filter(
+      (store) =>
+        store.opened && !this.detachedIds.includes(store.key) && !this.parkedIds.includes(store.key),
+    );
   }
 
   /** 已經搬到獨立視窗、而且本地還留著 store 的會話（拿得到標題用） */
   get detachedSessions(): RpcStore[] {
-    return this.all.filter((store) => this.detachedIds.includes(store.key));
+    return this.all.filter(
+      (store) => this.detachedIds.includes(store.key) || this.parkedIds.includes(store.key),
+    );
   }
 
   /**
@@ -106,7 +129,11 @@ class SessionsStore {
    * 否則 `set_tab_strip_rect` 永遠不會被叫到，拖曳就無法合併回來。
    */
   get showsTabStrip(): boolean {
-    return this.openSessions.length >= 2 || this.detachedIds.length > 0;
+    return (
+      this.openSessions.length >= 2 ||
+      this.detachedIds.length > 0 ||
+      this.parkedIds.length > 0
+    );
   }
 
   /** 還有沒有名額（前端先擋，不然要按下去才看到後端的錯誤字串） */
@@ -269,6 +296,7 @@ class SessionsStore {
     await store.stop().catch(() => {});
     this.#runtimes.delete(key);
     this.order = this.order.filter((candidate) => candidate !== key);
+    this.parkedIds = this.parkedIds.filter((candidate) => candidate !== key);
     if (this.activeId === key) this.activeId = this.order[0] ?? null;
     // 關掉 active 那顆：新接手的那颗也要把工作區同步過去，不然標題列／左欄還在舊的
     const next = this.active;
@@ -328,7 +356,21 @@ class SessionsStore {
       store.sessionPath = entry.sessionPath ?? null;
       store.sessionFile = entry.sessionFile ?? null;
       store.sessionTitle = entry.title ?? null;
+      // 上次住在獨立視窗：先記成 parked（不畫一般分頁、也不主動 spawn），
+      // 等 `restoreDetached()` 把視窗擺回來
+      if (entry.detached === true) {
+        this.parkedIds = [...this.parkedIds, store.key];
+        continue;
+      }
       restored.push(store);
+    }
+    if (restored.length === 0) {
+      // 全部都在獨立視窗（或一顆都沒）：主視窗還是要有一顆可以講話的分頁
+      const workspace = settings.workspace
+        ? (cleanWorkspacePath(settings.workspace) ?? null)
+        : null;
+      this.activeId = this.#create(workspace).key;
+      return;
     }
     const index = Math.min(Math.max(0, settings.activeTab), restored.length - 1);
     this.activeId = restored[index]?.key ?? restored[0].key;
@@ -338,13 +380,22 @@ class SessionsStore {
   #persistTabs(): void {
     // localStorage／settings 是兩個 webview 共用的：獨立視窗寫回去會把主視窗的分頁清單蓋掉
     if (isDetachedShell) return;
-    const tabs = this.openSessions
+    // 外移中的分頁也要寫進去（帶 `detached: true`），不然程式一關就忘了它住在獨立視窗
+    const tabs = this.all
+      .filter(
+        (store) =>
+          store.opened &&
+          (this.openSessions.includes(store) ||
+            this.detachedIds.includes(store.key) ||
+            this.parkedIds.includes(store.key)),
+      )
       .map((store) => ({
         // 空殼可能還沒綁工作區：用最後一次記住的工作區補上，不然還原時會被丟掉
         workspace: store.workspace ?? settings.workspace ?? "",
         sessionPath: store.sessionPath,
         sessionFile: store.sessionFile,
         title: store.sessionTitle,
+        detached: this.parkedIds.includes(store.key) || this.detachedIds.includes(store.key),
       }))
       .filter((tab) => Boolean(tab.workspace));
     const activeIndex = Math.max(
@@ -360,7 +411,8 @@ class SessionsStore {
           prev.workspace === tab.workspace &&
           prev.sessionPath === tab.sessionPath &&
           prev.sessionFile === tab.sessionFile &&
-          prev.title === tab.title
+          prev.title === tab.title &&
+          Boolean(prev.detached) === tab.detached
         );
       }) &&
       settings.activeTab === activeIndex;
@@ -395,17 +447,14 @@ class SessionsStore {
   /**
    * 把一顆分頁搬到獨立視窗（規格 `docs/plan-detached-windows.md`）。
    *
-   * **不動進程**：後端只是開一個 webview 來接同一顆 pi，分頁從此不畫在主視窗分頁列，
-   * 改成 ghost（`detachedSessions`）。detached 清單是後端廣播回來的，所以這裡不自己改 state。
-   */
-  /**
-   * 把一顆分頁搬到獨立視窗（規格 `docs/plan-detached-windows.md`）。
-   *
    * `follow: true` ＝拖曳途中越線就外移：後端建完視窗直接 `start_dragging()`，
    * 使用者放手前就已經抓著真的視窗在拖（不等放開）。
    *
    * **不動進程**：後端只是開一個 webview 來接同一顆 pi，分頁從此不畫在主視窗分頁列，
    * 改成 ghost（`detachedSessions`）。detached 清單是後端廣播回來的，所以這裡不自己改 state。
+   *
+   * 幾何記憶的鍵用 `sessionFile`／`sessionPath`：`key`（s1／s2…）每次啟動重編，
+   * 拿它存位置的話重開程式就對不上那顆會話了。
    */
   async detachToWindow(
     key: string,
@@ -418,7 +467,10 @@ class SessionsStore {
       return false;
     }
     try {
-      await detachSession(key, point, options);
+      await detachSession(key, point, {
+        ...options,
+        memoryKey: store.sessionFile ?? store.sessionPath ?? null,
+      });
       return true;
     } catch (e) {
       toasts.show(e instanceof Error ? e.message : String(e), "error");
@@ -426,13 +478,47 @@ class SessionsStore {
     }
   }
 
-  /** 主視窗點 ghost 分頁：把那個獨立視窗叫到前景 */
+  /**
+   * 主視窗點 ghost 分頁。
+   *
+   * - 後端真的有那顆視窗 → 叫到前景。
+   * - 只是「上次住在獨立視窗、這次還沒醒」（`parkedIds`）→ 把會話叫醒再擺回記憶位置。
+   */
   async focusDetached(key: string): Promise<void> {
+    if (this.parkedIds.includes(key)) {
+      const store = this.#runtimes.get(key);
+      if (!store) return;
+      await this.#wake(store);
+      if (store.running && (await this.detachToWindow(key))) {
+        this.parkedIds = this.parkedIds.filter((candidate) => candidate !== key);
+      }
+      return;
+    }
     try {
       await focusDetachedWindow(key);
     } catch {
       // 視窗已經沒了（例如被系統收掉）：重新對帳，分頁自然就回到主視窗
       await watchDetachedWindows();
+    }
+  }
+
+  /**
+   * 開程式後把上次住在獨立視窗的會話擺回原位（HANDOFF 第 2 項）。
+   *
+   * 只自動叫醒前 `LIMIT` 顆：跟主視窗「只 spawn 一顆」的規則一樣，不要一開程式就
+   * 同時拉起五顆 pi。叫醒的順序就是分頁順序，剩下的留在 ghost 等使用者點。
+   * 位置由後端 `detached.json` 決定（鍵是 `sessionFile`），這裡只負責把視窗要回來。
+   */
+  async restoreDetached(limit = MAX_DETACHED_RESTORE): Promise<void> {
+    if (isDetachedShell || this.parkedIds.length === 0) return;
+    for (const key of this.parkedIds.slice(0, limit)) {
+      const store = this.#runtimes.get(key);
+      if (!store) continue;
+      await this.#wake(store);
+      if (!store.running) continue;
+      if (await this.detachToWindow(key)) {
+        this.parkedIds = this.parkedIds.filter((candidate) => candidate !== key);
+      }
     }
   }
 
@@ -468,6 +554,28 @@ class SessionsStore {
     this.#runtimes.set(store.key, store);
     this.order = [...this.order, store.key];
     return store;
+  }
+
+  /**
+   * 把分頁清單廣播給獨立視窗（那邊的「切換會話」選單要顯示標題與能否搬）。
+   *
+   * 內容沒變就不 emit：這條 $effect 會被 store 的細部 state 叫醒很多次。
+   */
+  #publishTabs(): void {
+    const payload = this.all
+      .filter((store) => store.opened)
+      .map((store) => ({
+        key: store.key,
+        title: store.sessionTitle,
+        workspace: store.workspace,
+        sessionFile: store.sessionFile ?? store.sessionPath ?? null,
+        detached:
+          this.detachedIds.includes(store.key) || this.parkedIds.includes(store.key),
+      }));
+    const signature = JSON.stringify(payload);
+    if (signature === this.#lastTabsSignature) return;
+    this.#lastTabsSignature = signature;
+    publishTabs(payload);
   }
 }
 

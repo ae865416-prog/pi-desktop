@@ -63,17 +63,21 @@ export interface ScreenPoint {
  *
  * `follow: true` ＝ **即時外移**：後端建好視窗就叫 `start_dragging()`，把拖曳交給作業系統
  * （Chrome 手感：越線那一刻視窗就出現了，還抓著它繼續拖）。
+ *
+ * `memoryKey` 是「這顆上次開在哪」的穩定鍵，實務上給 `sessionFile`／`sessionPath`：
+ * `sessionId` 每次啟動都重編（s1／s2…），拿它當鍵一重開程式位置就對不上了。
  */
 export function detachSession(
   sessionId: string,
   point?: ScreenPoint,
-  options?: { follow?: boolean },
+  options?: { follow?: boolean; memoryKey?: string | null },
 ): Promise<string> {
   return invoke<string>("detach_session", {
     sessionId,
     x: point?.x ?? null,
     y: point?.y ?? null,
     follow: options?.follow ?? null,
+    memoryKey: options?.memoryKey ?? null,
   });
 }
 

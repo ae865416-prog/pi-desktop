@@ -46,6 +46,8 @@
       if (cwd && !rpc.running) {
         await sessions.reconcilePool().catch(() => {});
         await sessions.startActiveIn(cwd).catch(() => {});
+        // 上次住在獨立視窗的分頁擺回原位（位置由後端 detached.json 決定）
+        await sessions.restoreDetached().catch(() => {});
       }
     })();
 

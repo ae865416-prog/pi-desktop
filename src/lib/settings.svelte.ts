@@ -50,6 +50,8 @@ export type StoredTabEntry = {
   sessionPath?: string | null;
   sessionFile?: string | null;
   title?: string | null;
+  /** 上次住在獨立視窗：重啟後要擺回去（幾何在後端的 detached.json） */
+  detached?: boolean;
 };
 
 /**
@@ -490,6 +492,7 @@ function toStoredTabEntry(raw: unknown): StoredTabEntry | null {
     sessionPath: typeof data.sessionPath === "string" ? data.sessionPath : null,
     sessionFile: typeof data.sessionFile === "string" ? data.sessionFile : null,
     title: typeof data.title === "string" ? data.title : null,
+    ...(data.detached === true ? { detached: true } : {}),
   };
 }
 
