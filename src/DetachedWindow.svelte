@@ -227,7 +227,14 @@
       await closeDetachedSession(shellSessionId);
     } catch (e) {
       closing = false;
-      toasts.show(e instanceof Error ? e.message : String(e), "error");
+      const message = e instanceof Error ? e.message : String(e);
+      // 最常見的是「後端還沒重編」（command not found），訊息原文是英文、看不懂，這裡說人話
+      toasts.show(
+        /not found|unknown command/i.test(message)
+          ? "後端版本太舊（找不到 close_detached_session）：重開 app 讓 Rust 重編後再試"
+          : `收掉失敗：${message}`,
+        "error",
+      );
     }
   }
 </script>

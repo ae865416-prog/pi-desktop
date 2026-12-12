@@ -27,7 +27,8 @@
   - 供應商清單每列可「測連線」（`testProvider` 傳空金鑰＝後端撈已存的），失敗就地變「重試」、綠字顯示 `/models` 數量。
   - 獨立視窗多一顆「關閉」（二次確認 3 秒）→ `close_detached_session`：先 registry 移除、再殺進程、destroy 視窗、`dock://closed` 叫主視窗收分頁。OS 的 X 仍等於 dock。
   - 執行期工具快照補 `description`（gate 寫、`RuntimeTool` 帶進工具頁），`ctx_*` 不再是空說明。
-  - **實機還沒點過**：供應商「測連線」按鈕、獨立視窗「關閉」（要開 dev 帶 `--remote-debugging-port` 才算驗收）。
+  - **實機還沒點過**：獨立視窗「關閉」按鈕的 UI（後端命令已實測：detach → `close_detached_session` → 視窗消失、pool 清空）。按下去噴 `command close_detached_session not found` ＝ 跑的 exe 比前端舊，重開 dev 讓 cargo 重編就好（前端已改成中文提示）。
+- **分頁標題跟左欄對不上（已修）**：`utils.ts` 新增 `samePath`（不分大小寫、`/` 與 `\` 視為同一份），`rpcSession` 補標題與 `#syncTitleFromList` 都改用它；另外新增 `sessions.hydrateTitles()`，App 啟動時用 `list_sessions` 把**休眠分頁**的標題補回來（以前只有 running 的那顆會被 sync，其他永遠是「工作區名 + #2 #3」）。測試：`src/lib/__tests__/utils.test.ts` 5 條。
 - **規則面板（agentrule）上線，實機驗過**：左欄底部 `[規則]` → 設定中心第六頁。
   - 後端 `src-tauri/src/agentrule.rs`：`read_agent_rule`／`set_agent_rule_enabled`／`add_agent_rule`／`remove_agent_rule`，直接讀寫 `~/.pi/agent/agentrule-state.json`（保留不認識的欄位，只動 `enabled`／`candidates`），只認 agent 目錄**直下**的 `.md`。
   - 前端 `agentRule.svelte.ts`／`RulesTab.svelte`／`RulePickerDialog.svelte`：清單勾選／移除、新增規則（dialog 預設停在 agent 目錄）、「替換規則」開關、簡短用法說明。

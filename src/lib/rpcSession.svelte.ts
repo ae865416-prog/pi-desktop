@@ -8,7 +8,7 @@ import { OperationsStore } from "$lib/operations.svelte.js";
 import { settings, type ModelRef } from "$lib/settings.svelte.js";
 import { sound } from "$lib/sound.svelte.js";
 import { DEFAULT_TIER, TIERS, rememberTier, tierFor, tierKey, type Tier } from "$lib/tiers.js";
-import { cleanWorkspacePath } from "$lib/utils.js";
+import { cleanWorkspacePath, samePath } from "$lib/utils.js";
 import { isOwnedHere } from "$lib/windows.js";
 
 /** pi 的 RPC 記錄（docs/rpc.md）：response / session 事件 / extension_ui_request */
@@ -570,7 +570,7 @@ export class RpcStore {
       this.sessionPath = session ?? null;
       // 接續舊會話：先拿清單裡的 title（分頁列要顯示的是「會話標題」不是路徑）
       if (session) {
-        const known = this.sessions.find((entry) => entry.path === session);
+        const known = this.sessions.find((entry) => samePath(entry.path, session));
         if (known?.title) this.sessionTitle = known.title;
       }
       await this.request("get_state");
@@ -697,7 +697,7 @@ export class RpcStore {
   #syncTitleFromList(): void {
     const file = this.sessionFile ?? this.sessionPath;
     if (!file) return;
-    const hit = this.sessions.find((entry) => entry.path === file);
+    const hit = this.sessions.find((entry) => samePath(entry.path, file));
     if (hit?.title && hit.title !== this.sessionTitle) this.sessionTitle = hit.title;
   }
 

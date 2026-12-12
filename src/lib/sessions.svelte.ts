@@ -19,7 +19,7 @@ import { onTabsRequest, publishTabs } from "$lib/tabsSync.js";
 import { settings } from "$lib/settings.svelte.js";
 import { toasts } from "$lib/toast.svelte.js";
 import { insertVisibleAt as insertOpenedAt, reorderOpened } from "$lib/tabOrder.js";
-import { cleanWorkspacePath } from "$lib/utils.js";
+import { cleanWorkspacePath, samePath } from "$lib/utils.js";
 import { isDetachedShell } from "$lib/windowShell.js";
 import {
   CLOSED_EVENT,
@@ -413,6 +413,35 @@ class SessionsStore {
     }
     const index = Math.min(Math.max(0, settings.activeTab), restored.length - 1);
     this.activeId = restored[index]?.key ?? restored[0].key;
+  }
+
+  /**
+   * 休眠分頁的標題從 `list_sessions` 補回來。
+   *
+   * 為什麼需要：分頁標題是 `store.sessionTitle`，只有 pi 跑起來（`start`／跑完一輪）才會有值；
+   * 重開程式擺回來的分頁是**休眠**的，沒 spawn 就永遠 null → 全部退成「工作區夾名 + #2 #3」，
+   * 和左欄用 `list_sessions` 讀出來的真標題對不上。這裡按 `sessionFile` 把兩邊對帳。
+   *
+   * 只補空的（不蓋使用者改過或 pi 剛送來的），一個工作區只問一次。
+   */
+  async hydrateTitles(): Promise<void> {
+    const cache = new Map<string, { path: string; title: string | null }[]>();
+    for (const store of this.all) {
+      if (!store.opened || store.running || store.sessionTitle) continue;
+      const file = store.sessionFile ?? store.sessionPath;
+      const workspace = store.workspace;
+      if (!file || !workspace) continue;
+      let rows = cache.get(workspace);
+      if (!rows) {
+        rows = await invoke<{ path: string; title: string | null }[]>("list_sessions", {
+          workspace,
+          limit: null,
+        }).catch(() => [] as { path: string; title: string | null }[]);
+        cache.set(workspace, rows);
+      }
+      const hit = rows.find((row) => samePath(row.path, file));
+      if (hit?.title) store.sessionTitle = hit.title;
+    }
   }
 
   /** 分頁清單（順序、身分、標題）寫回 settings */

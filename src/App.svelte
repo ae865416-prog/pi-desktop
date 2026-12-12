@@ -50,6 +50,9 @@
         // 上次住在獨立視窗的分頁擺回原位（位置由後端 detached.json 決定）
         await sessions.restoreDetached().catch(() => {});
       }
+      // 擺回來的分頁是休眠的、標題還是空的：用右欄那份清單把標題對帳回來
+      // （不這麼做的話，分頁列只會顯示「工作區名 + #2 #3」，跟左欄對不上）
+      await sessions.hydrateTitles().catch(() => {});
     })();
 
     return () => {

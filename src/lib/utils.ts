@@ -63,6 +63,19 @@ export function cleanWorkspacePath(input: string): string {
   return looksWindows && /^[a-zA-Z]:$/.test(joined) ? `${joined}\\` : joined;
 }
 
+/**
+ * 兩個路徑是不是同一份檔（Windows 不分大小寫、`/` 與 `\` 也混用）。
+ *
+ * 為什麼要有：會話清單是 Rust 拼出來的（`dir.join(name)`），而 `sessionFile` 來自 pi 的
+ * RPC 回報，兩邊磁碟機代號大小寫或斜線常常不一樣。以前用 `===` 比就很吃虧 ——
+ * 比對失敗的症狀是「左欄有真標題、分頁卻只顯示工作區名 + #2 #3」。
+ */
+export function samePath(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a || !b) return false;
+  const norm = (value: string) => value.trim().replace(/\//g, "\\").replace(/\\+/g, "\\").toLowerCase();
+  return norm(a) === norm(b);
+}
+
 // shadcn-svelte 元件會用到這幾個型別工具（從 props 裡拆 child / children）
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type WithoutChild<T> = T extends { child?: any } ? Omit<T, "child"> : T;
