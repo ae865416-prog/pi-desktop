@@ -8,6 +8,7 @@ mod sessions;
 mod tools;
 mod trust;
 mod window_state;
+mod windows;
 
 use tauri::Manager;
 
@@ -70,6 +71,8 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 window_state::restore(&window);
                 window_state::watch(&window);
+                // 拖曳合併的停手判定（每 100ms 掃一次，見 `windows::spawn_dock_watcher`）
+                windows::spawn_dock_watcher(app.handle().clone());
 
                 // 開發期：把視窗實際尺寸／縮放印出來，方便確認 tauri.conf.json 的邏輯像素有沒生效。
                 // `logln!` 在 release 是空巨集，所以整段一起 cfg 掉，不然 release 會噴未使用變數。
@@ -93,6 +96,10 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(rpc::RpcPool::default())
         .manage(window_state::WindowStateStore::default())
+        // 誰住在自己的獨立視窗裡（detach／dock 的唯一真相，見 windows.rs 開頭）
+        .manage(windows::WindowRegistry::default())
+        .manage(windows::DockTarget::default())
+        .manage(windows::DockTracker::default())
         // 「最近的檔案」裡那些工作區外的依賴原始碼：只能讀登記過的（見 files.rs 開頭）
         .manage(files::ExternalAllowlist::default())
         // 右欄瀏覽器只餵子資源，文件本身走 iframe srcdoc（理由見 preview.rs 開頭）
@@ -106,6 +113,11 @@ pub fn run() {
             rpc::rpc_send,
             rpc::rpc_pid,
             rpc::rpc_set_tier,
+            windows::detach_session,
+            windows::dock_session,
+            windows::list_detached,
+            windows::focus_detached,
+            windows::set_tab_strip_rect,
             files::read_workspace_file,
             files::write_workspace_file,
             files::read_external_file,

@@ -18,6 +18,17 @@ import { RpcStore } from "$lib/rpcSession.svelte.js";
 import { settings } from "$lib/settings.svelte.js";
 import { toasts } from "$lib/toast.svelte.js";
 import { cleanWorkspacePath } from "$lib/utils.js";
+import { isDetachedShell } from "$lib/windowShell.js";
+import {
+  DOCK_EVENT,
+  detachSession,
+  focusDetached as focusDetachedWindow,
+  listDetached,
+  onDetachedChange,
+  watchDetachedWindows,
+  type DockPayload,
+} from "$lib/windows.js";
+import { listen } from "@tauri-apps/api/event";
 
 /** 跟 Rust 的 `MAX_SESSIONS` 對齊：前端先擋，不要等後端回錯字串 */
 export const MAX_SESSIONS = 6;
@@ -28,6 +39,8 @@ class SessionsStore {
   /** 分頁順序（拖曳排序就是在動這個） */
   order = $state<string[]>([]);
   activeId = $state<string | null>(null);
+  /** 現在住在獨立視窗的會話（不在分頁列上，改畫成 ghost 分頁） */
+  detachedIds = $state<string[]>([]);
   #seq = 0;
 
   constructor() {
@@ -40,7 +53,21 @@ class SessionsStore {
       if (active) active.unread = false;
     });
 
+    // 獨立視窗只裝一顆會話（`?detached=1`）：分頁清單是主視窗的事，
+    // 這裡既不還原分頁（還原會叫醒休眠分頁＝多 spawn 一顆 pi），也不寫回 settings。
+    if (isDetachedShell) return;
+
     this.#restore();
+    // 主視窗要知道「哪些會話已經搬到獨立視窗」（別再幫它們渲染記錄、分頁也不能畫）
+    onDetachedChange((ids) => {
+      this.detachedIds = ids;
+      // 正在看的那顆被搬走了：換看下一個還留在主視窗的分頁
+      if (this.activeId && ids.includes(this.activeId)) {
+        this.activeId = this.openSessions[0]?.key ?? null;
+      }
+    });
+    void watchDetachedWindows();
+    void this.#bindDock();
     // 分頁清單變動就寫回 settings（關掉程式下次還原）
     $effect.root(() => {
       $effect(() => {
@@ -63,7 +90,23 @@ class SessionsStore {
 
   /** 真的被開過的會話（分頁列只看這個；還沒啟動的空殼不算） */
   get openSessions(): RpcStore[] {
-    return this.all.filter((store) => store.opened);
+    return this.all.filter((store) => store.opened && !this.detachedIds.includes(store.key));
+  }
+
+  /** 已經搬到獨立視窗、而且本地還留著 store 的會話（拿得到標題用） */
+  get detachedSessions(): RpcStore[] {
+    return this.all.filter((store) => this.detachedIds.includes(store.key));
+  }
+
+  /**
+   * 主視窗分頁列要不要顯示：兩個分頁以上，或還有分頁住在獨立視窗。
+   *
+   * **用 `detachedIds` 而不是 `detachedSessions`**：app 重開後本地可能沒有那顆 store
+   * （分頁紀錄已不在 `order`），但獨立視窗還開著 —— 那時還是得畫分頁列，
+   * 否則 `set_tab_strip_rect` 永遠不會被叫到，拖曳就無法合併回來。
+   */
+  get showsTabStrip(): boolean {
+    return this.openSessions.length >= 2 || this.detachedIds.length > 0;
   }
 
   /** 還有沒有名額（前端先擋，不然要按下去才看到後端的錯誤字串） */
@@ -154,8 +197,14 @@ class SessionsStore {
    * 所以只要池裡的 sessionId 不是我們正在跑的那顆，就交給 Rust 收掉。
    */
   async reconcilePool(): Promise<void> {
-    const entries = await invoke<{ sessionId: string }[]>("rpc_pool_status").catch(() => []);
+    const [entries, detached] = await Promise.all([
+      invoke<{ sessionId: string }[]>("rpc_pool_status").catch(() => []),
+      listDetached().catch(() => []),
+    ]);
+    // 住在獨立視窗的會話歸那個視窗管，主視窗 reload 也不能把它們收掉
+    const owned = new Set(detached.map((entry) => entry.sessionId));
     for (const entry of entries) {
+      if (owned.has(entry.sessionId)) continue;
       const store = this.#runtimes.get(entry.sessionId);
       if (store?.running) continue;
       await invoke("rpc_close_session", { sessionId: entry.sessionId }).catch(() => {});
@@ -287,6 +336,8 @@ class SessionsStore {
 
   /** 分頁清單（順序、身分、標題）寫回 settings */
   #persistTabs(): void {
+    // localStorage／settings 是兩個 webview 共用的：獨立視窗寫回去會把主視窗的分頁清單蓋掉
+    if (isDetachedShell) return;
     const tabs = this.openSessions
       .map((store) => ({
         // 空殼可能還沒綁工作區：用最後一次記住的工作區補上，不然還原時會被丟掉
@@ -315,6 +366,101 @@ class SessionsStore {
       settings.activeTab === activeIndex;
     if (same) return;
     settings.setOpenTabs(tabs, activeIndex);
+  }
+
+  /**
+   * 獨立視窗開機：把 `?sessionId=` 那顆接管過來（**不 spawn**）。
+   *
+   * 進程不在（例如 app 重開過）就回 `null`，外殼會顯示「這顆會話已經結束」——
+   * 讓使用者回主視窗重新開，而不是在這裡偷偷 spawn 一顆新的、又跟誰撞名。
+   */
+  async attachDetached(sessionId: string): Promise<RpcStore | null> {
+    let store = this.#runtimes.get(sessionId);
+    if (!store) {
+      store = new RpcStore(sessionId, null);
+      this.#runtimes.set(sessionId, store);
+      this.order = [...this.order, sessionId];
+    }
+    this.activeId = sessionId;
+    const attached = await store.attachRunning();
+    if (!attached) {
+      store.error = "這顆會話的 pi 進程已經不在了（回主視窗重新開）";
+      store.running = false;
+      store.opened = false;
+      return null;
+    }
+    return store;
+  }
+
+  /**
+   * 把一顆分頁搬到獨立視窗（規格 `docs/plan-detached-windows.md`）。
+   *
+   * **不動進程**：後端只是開一個 webview 來接同一顆 pi，分頁從此不畫在主視窗分頁列，
+   * 改成 ghost（`detachedSessions`）。detached 清單是後端廣播回來的，所以這裡不自己改 state。
+   */
+  /**
+   * 把一顆分頁搬到獨立視窗（規格 `docs/plan-detached-windows.md`）。
+   *
+   * `follow: true` ＝拖曳途中越線就外移：後端建完視窗直接 `start_dragging()`，
+   * 使用者放手前就已經抓著真的視窗在拖（不等放開）。
+   *
+   * **不動進程**：後端只是開一個 webview 來接同一顆 pi，分頁從此不畫在主視窗分頁列，
+   * 改成 ghost（`detachedSessions`）。detached 清單是後端廣播回來的，所以這裡不自己改 state。
+   */
+  async detachToWindow(
+    key: string,
+    point?: { x: number; y: number },
+    options?: { follow?: boolean },
+  ): Promise<boolean> {
+    const store = this.#runtimes.get(key);
+    if (!store?.running) {
+      toasts.show("這顆會話還沒跑起來，先送一句讓它醒來", "error");
+      return false;
+    }
+    try {
+      await detachSession(key, point, options);
+      return true;
+    } catch (e) {
+      toasts.show(e instanceof Error ? e.message : String(e), "error");
+      return false;
+    }
+  }
+
+  /** 主視窗點 ghost 分頁：把那個獨立視窗叫到前景 */
+  async focusDetached(key: string): Promise<void> {
+    try {
+      await focusDetachedWindow(key);
+    } catch {
+      // 視窗已經沒了（例如被系統收掉）：重新對帳，分頁自然就回到主視窗
+      await watchDetachedWindows();
+    }
+  }
+
+  /** 使用者按了獨立視窗上的「合併回主視窗」／直接關掉那個視窗 */
+  async #bindDock(): Promise<void> {
+    if (isDetachedShell) return;
+    await listen<DockPayload>(DOCK_EVENT, (event) => {
+      const id = event.payload?.sessionId;
+      if (id) void this.attachBack(id);
+    });
+  }
+
+  /**
+   * 把從獨立視窗回來的會話接回主視窗：重新接管事件、補回外移期間漏掉的記錄。
+   *
+   * 分頁一直都在 `order` 裡（只是被 `detachedIds` 遮住），所以這裡不新建分頁。
+   */
+  async attachBack(sessionId: string): Promise<void> {
+    const store = this.#runtimes.get(sessionId) ?? null;
+    if (!store) return;
+    this.activeId = store.key;
+    store.unread = false;
+    try {
+      if (store.running) await store.resync();
+      else if (!(await store.attachRunning())) await this.#wake(store);
+    } catch {
+      /* rpc.error 已經有訊息 */
+    }
   }
 
   #create(workspace: string | null): RpcStore {

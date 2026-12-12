@@ -186,7 +186,7 @@ fn gate_dir(app: &AppHandle) -> Result<PathBuf, String> {
 ///
 /// 只留 [A-Za-z0-9_-]，其餘換成 `_`；純換字會讓 `a/b` 跟 `a_b` 變成同一個檔
 /// （兩顆進程共用 gate 檔＝切權限時互相蓋），所以尾巴再接原字串的雜湊。
-fn sanitize_session_id(id: &str) -> String {
+pub(crate) fn sanitize_session_id(id: &str) -> String {
     let cleaned: String = id
         .chars()
         .map(|c| {

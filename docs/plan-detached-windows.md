@@ -1,7 +1,18 @@
 # 計畫：分頁拖出成獨立視窗（Detach）／拖回合併（Dock）
 
-> 2026-12-11 風指定的下一件大事。**尚未動工**，這份是規格＋現況盤點＋同步方案＋分期。
+> 2026-12-11 風指定的下一件大事。這份是規格＋現況盤點＋同步方案＋分期。
 > 動工前先讀 `docs/HANDOFF.md`（尤其「實機驗證走 CDP」與 `window.__pi` 除錯窗口）。
+
+## 進度
+
+- ✅ **分期 0～5 完成，三輪實機手感微調（含 Chrome 式越線即彈窗）**：
+  - `windows.rs`：`detach_session{follow}`（建好視窗 → 90ms 後另開執行緒 `start_dragging()`）、`dock_session`／`list_detached`／`focus_detached`／`set_tab_strip_rect`；`spawn_dock_watcher` **10ms** 輪詢游標＋左鍵。
+  - 熱區＝主視窗頂部 **80 CSS px**，左右各 **24 CSS px** 容差（寫進 zone 本體，`scale_factor` 在 Rust 換算）。
+  - 候選條件＝聚焦 or 300ms 內有 `Moved`，**唯一一顆時免判斷**；`down→up` 才合併。
+  - 前端：pointer events + `setPointerCapture`；**28px** 越線即刻外移（不等放開）；ghost／分頁列顯示看 `detachedIds`。
+  - 新視窗建立時**同時種進 `DockTracker`**（否則剛生的視窗在停靠判定裡不存在）。
+  - 實機證據：真滑鼠拖 44px 未放開 → 新 target + `start_dragging`；拖回分頁列 → 綠框 → 放開合併，pid 不變；hover 只亮框不合併。
+- ⏭ 剩下：風實機再摸一次手感；`npx tauri build --no-bundle` 出正式版。
 
 ---
 
@@ -107,7 +118,8 @@
 作法：
 1. `SessionTabs` 的排序改成 `pointerdown` / `pointermove` / `pointerup`（自己算插入點，用 `elementFromPoint` 或矩形中線）。
 2. `pointermove` 時算「指標離分頁列矩形的距離」：
-   - 垂直或水平超過 **40px** → 進入 detach 意圖：分頁變半透明、游標旁顯示
+   - 移動超過 **15px** 進拖曳模式（游標旁出現分頁浮動預覽卡、原分頁半透明）；
+   - 垂直或水平離開分頁列 **40px** → 進入 detach 意圖：浮動卡加發光外框、顯示
      「放開以在獨立視窗開啟」小卡（`position: fixed` 跟著指標）。
    - 回到 40px 內 → 取消意圖、恢復排序模式。
 3. `pointerup`：
@@ -125,7 +137,7 @@
 2. detached 視窗建立時掛自己的 `on_window_event`：
    - `WindowEvent::Moved(pos)`：算「視窗頂部中心點」是否落在熱區
      （分頁列矩形上下左右各放寬 **40px**），狀態變化才 `emit_to("main", "dock://preview", …)`。
-   - 停手判定：最後一次 `Moved` 之後 **250ms** 沒有新事件、且仍在熱區內 → 自動 `dock_session`。
+   - 停手判定：最後一次 `Moved` 之後 **450ms** 沒有新事件、且仍在窄帶內 → 自動 `dock_session`（快速路過不算）。
    - 拖曳中不要誤觸：`Moved` 連續觸發時只更新 preview，不 dock。
 3. 備援按鈕：detached 頂部 `[ ↙ 合併回主視窗 ]` → `dock_session`（不必在熱區內）。
 
@@ -150,7 +162,7 @@
    （`rpc_pool_status` 命中就直接用，不重開）；主視窗的 `#persistTabs()` 加 `isDetachedShell` 守衛。
 2. **主視窗 ghost 分頁＋顯示規則**（含「有 detached 就保持顯示」）。
 3. **Detach 觸發**：pointer 改寫＋40px 意圖＋提示卡＋右鍵選單。
-4. **Dock 觸發**：`set_tab_strip_rect`／熱區計算／`dock://preview`／250ms 停手判定／合併按鈕。
+4. **Dock 觸發**：`set_tab_strip_rect`／44px 窄帶計算／`dock://preview`／450ms 駐留判定／合併按鈕。
 5. **生命週期**：`Destroyed` → 主視窗接回；`Exit` → 全收；dev reload 用 `list_detached()` 對帳。
 6. **整體驗收**（CDP，見下）。
 
@@ -161,7 +173,7 @@
 - 拖曳拉出後：新視窗出現在滑鼠位置、左欄消失、**pid 不變**（`rpc_pool_status` 前後比對），
   串流中的訊息繼續流入新視窗、主視窗不再重複顯示同一則。
 - 主視窗只剩 1 個分頁、但有 detached → 分頁列**仍顯示**，且看得到 ghost 分頁。
-- 把 detached 視窗拖到主視窗分頁列附近 → 出現高亮虛線停靠槽 → 停手 250ms 後自動合併：
+- 把 detached 視窗拖到主視窗分頁列附近 → 出現綠色虛線停靠槽 → 滯留 450ms 後自動合併：
   視窗消失、分頁回來並 focused、歷史完整、pid 不變。
 - `[ ↙ 合併回主視窗 ]` 在任意位置都能合併。
 - 直接關掉 detached 視窗 → 分頁自動回主視窗（不是消失、不是殺進程）。
@@ -179,9 +191,12 @@
 3. **`app.emit` 是全域廣播**：不篩選的話兩邊都會渲染同一則訊息、兩邊計時器一起跑、提示音響兩次。
 4. **window_state 只認 main**：detached 別呼叫 `restore`／`watch`，否則 `window.json` 會被小視窗的幾何蓋掉。
 5. **HTML5 draggable 拿不到視窗外座標**：一定要改 pointer events（`screenX/screenY` 才對）。
-6. **`WindowEvent::Moved` 高頻**：預覽要節流、停手判定要 debounce（250ms），不然路過熱區就自動合併。
+6. **`WindowEvent::Moved` 高頻**：預覽只在進出熱區時發、停手判定要 debounce（450ms）；熱區用「矩形重疊」會讓並排視窗一直被吞，必須用「頂部中心點落在窄帶」。
 7. **座標系混用**：`getBoundingClientRect` 是 CSS px、`Moved` 是 physical px，換算要乘 `devicePixelRatio`。
 8. **dev 模式**：每個 webview 各自連 Vite，HMR 會讓兩個視窗一起 reload；reload 後要靠
    `list_detached()` ＋ `rpc_pool_status()` 對帳（別讓新前端把 registry 裡的進程當孤兒殺掉）。
 9. **不要用名稱殺進程**：一律按 pid／sessionId（見 `AGENTS.md` 硬規則）。
 10. **`rpc_open_session` 同名會先殺舊的**：detached 接管時**不要**再呼叫它，直接用現有的進程。
+
+11. **`#[tauri::command]` 同步函式裡 `WebviewWindowBuilder::build()` 會把整個 app 鎖死**（同步 command 跑在 webview 訊息執行緒＝主執行緒，build 卻要等事件圈回覆＝自己等自己）。症狀：invoke 永遠 pending、`/json/list` 多一個 `about:blank`、log 停在 build 之前。改 `pub async fn`。
+12. **獨立視窗如果載到 `App.svelte`，`sessions` 建構子會還原分頁並叫醒它 → `rpc_open_session` 同名先殺舊進程**，結果「外移」變成「重開一顆 pi」（pid 會變）。一定要動態 import 分殼 ＋ `isDetachedShell` 早退。

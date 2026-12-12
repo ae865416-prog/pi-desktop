@@ -6,8 +6,9 @@ import { ComposerStore } from "$lib/composer.svelte.js";
 import { OperationsStore } from "$lib/operations.svelte.js";
 import { settings, type ModelRef } from "$lib/settings.svelte.js";
 import { sound } from "$lib/sound.svelte.js";
-import { DEFAULT_TIER, rememberTier, tierFor, tierKey, type Tier } from "$lib/tiers.js";
+import { DEFAULT_TIER, TIERS, rememberTier, tierFor, tierKey, type Tier } from "$lib/tiers.js";
 import { cleanWorkspacePath } from "$lib/utils.js";
+import { isOwnedHere } from "$lib/windows.js";
 
 /** pi 的 RPC 記錄（docs/rpc.md）：response / session 事件 / extension_ui_request */
 type RpcRecord = Record<string, unknown>;
@@ -472,6 +473,60 @@ export class RpcStore {
    * （完全權限）。這裡一定要明確定決定，不能頼給 `$state` 預設值 —— `rpc_open_session`
    * 拿什麼就寫什麼進 gate 檔，頼預設值等於每次 reload 都蓋掉使用者選的。
    */
+  /**
+   * 接管一顆**已經在跑**的 pi（分頁外移到獨立視窗時用）。
+   *
+   * 關鍵：**不要**呼叫 `rpc_open_session` —— 那個命令同名會先殺舊進程再開新的
+   * （見 `docs/plan-detached-windows.md` 踩坑 10），外移會變成「換一顆新的 pi」。
+   * 這裡只訂閱事件、把狀態／歷史／模型／指令補回來。
+   *
+   * 回傳 `false`＝池裡沒有這顆（例如 app 重開過），呼叫端自己決定要不要重開。
+   */
+  async attachRunning(): Promise<boolean> {
+    const pool = await invoke<
+      { sessionId: string; pid: number; workspace: string; tier: string; alive: boolean }[]
+    >("rpc_pool_status").catch(() => []);
+    const entry = pool.find((item) => item.sessionId === this.key && item.alive);
+    if (!entry) return false;
+
+    this.workspace = cleanWorkspacePath(entry.workspace) ?? entry.workspace;
+    this.cwd = this.workspace;
+    this.pid = entry.pid;
+    // 後端回的是字串（Tier::as_str），這裡收一次免得把垃圾値塞進 store
+    this.tier = TIERS.includes(entry.tier as Tier) ? (entry.tier as Tier) : DEFAULT_TIER;
+    this.running = true;
+    this.opened = true;
+    this.error = null;
+
+    // 先掛 listener 再補狀態，否則這之間的事件會漏掉
+    await this.#unlistenAll();
+    await this.#listen();
+    try {
+      await this.request("get_state");
+      await this.request("get_messages");
+      await this.request("get_available_models");
+      await this.request("get_available_thinking_levels");
+      await this.request("get_commands");
+      void this.request("get_session_stats").catch(() => {});
+      void this.loadTrust().catch(() => {});
+    } catch (e) {
+      this.error = e instanceof Error ? e.message : String(e);
+    }
+    return true;
+  }
+
+  /**
+   * 外移（或主視窗 reload）期間漏掉的記錄補回來。
+   *
+   * 接手渲染權時呼叫：`get_messages` 會把歷史重建一次，`get_state` 補狀態列。
+   * 不動進程、不重開。
+   */
+  async resync(): Promise<void> {
+    if (!this.running) return;
+    await this.request("get_state").catch(() => {});
+    await this.request("get_messages").catch(() => {});
+  }
+
   async start(cwd: string, tier?: Tier, session?: string): Promise<void> {
     // 進來先收乾淨：pi 自己建的 session 資料夾用的是 `D:\\a\\b` 這種單分隔符寫法，
     // 帶 `D:\\\\a\\\\b` 去問清單就永遠是空的（症狀：畫面說「這個路徑還沒有 pi 會話」）。
@@ -1030,8 +1085,10 @@ export class RpcStore {
 
   /** 只聽自己那一顆的事件：payload 帶 sessionId，別顆的直接丟掉。 */
   async #listen(): Promise<void> {
+    // 一顆會話同一時間只由「一個 webview」渲染：外移之後主視窗那顆就閉嘴，
+    // 反之 dock 回來就接手（見 `src/lib/windows.ts` 的 `isOwnedHere`）。
     const mine = (payload: { sessionId?: string } | null) =>
-      payload?.sessionId === this.key;
+      payload?.sessionId === this.key && isOwnedHere(this.key);
     this.#unlisten.push(
       await listen<{ sessionId?: string; record: RpcRecord }>(
         "rpc://session-record",
