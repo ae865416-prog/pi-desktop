@@ -62,7 +62,8 @@
     }
     restarting = true;
     try {
-      await rpc.start(cwd, rpc.tier, rpc.sessionPath ?? undefined);
+      // 重啟同一顆（重載設定用），不是開新會話 → 不問規則
+      await rpc.start(cwd, rpc.tier, rpc.sessionPath ?? undefined, { askRule: false });
       capabilities.markRestarted();
       toasts.show("pi 已重啟，新設定生效");
     } catch (e) {

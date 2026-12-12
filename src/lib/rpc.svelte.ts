@@ -23,9 +23,14 @@ export const rpc: RpcStore = proxyFor<RpcStore>({
    * 工作區」，換工作區就等於換一顆會話。真正「開／重啟一顆既有會話」是
    * `store.start()`，呼叫端不需要知道。
    */
-  start: async (cwd: string, tier?: Tier, session?: string): Promise<void> => {
+  start: async (
+    cwd: string,
+    tier?: Tier,
+    session?: string,
+    opts?: { askRule?: boolean },
+  ): Promise<void> => {
     const store = sessions.openWorkspace(cwd);
-    await store.start(cwd, tier, session);
+    await store.start(cwd, tier, session, opts);
   },
 });
 

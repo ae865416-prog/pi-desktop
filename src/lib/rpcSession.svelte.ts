@@ -528,7 +528,12 @@ export class RpcStore {
     await this.request("get_messages").catch(() => {});
   }
 
-  async start(cwd: string, tier?: Tier, session?: string): Promise<void> {
+  async start(
+    cwd: string,
+    tier?: Tier,
+    session?: string,
+    opts?: { askRule?: boolean },
+  ): Promise<void> {
     // 進來先收乾淨：pi 自己建的 session 資料夾用的是 `D:\\a\\b` 這種單分隔符寫法，
     // 帶 `D:\\\\a\\\\b` 去問清單就永遠是空的（症狀：畫面說「這個路徑還沒有 pi 會話」）。
     const workspace = cleanWorkspacePath(cwd) || cwd;
@@ -536,8 +541,10 @@ export class RpcStore {
     const sessionKey = session ? tierKey(session, workspace) : null;
     const wanted = tier ?? (sessionKey ? tierFor(sessionKey) : DEFAULT_TIER);
     // 「規則」面板：只有**新會話**才問（接續舊會話沿用當時的選擇，不要再問一次）。
+    // `askRule:false` 給「不是使用者主動開新會話」的內部重啟用，例如刪除前先斷開那顆。
     // 放在 stop 之前：使用者按 Esc 只是用預設 AGENTS.md，不是取消開會話。
-    const rulePick = session ? null : await agentRule.askForNewSession();
+    const rulePick =
+      (opts?.askRule ?? true) && !session ? await agentRule.askForNewSession() : null;
     await this.stop();
     this.#reset();
     // 先掛 listener 再啟動，否則會漏掉開頭的事件
@@ -620,7 +627,7 @@ export class RpcStore {
         await this.loadSessions();
         return;
       }
-      await this.start(cwd).catch(() => {});
+      await this.start(cwd, undefined, undefined, { askRule: false }).catch(() => {});
       await this.loadSessions();
       return;
     }
@@ -664,7 +671,8 @@ export class RpcStore {
     // 只有「正在跑的就是這個資料夾」才重開；不然等下一次 start（那時 Rust 自己會讀答案）
     if (this.running && this.cwd === cwd) {
       const keep = this.sessionFile ?? this.sessionPath ?? undefined;
-      await this.start(cwd, undefined, keep);
+      // 信任設定變更後的重開：不是「開新會話」，不要彈規則選單
+      await this.start(cwd, undefined, keep, { askRule: false });
     }
   }
 
@@ -717,19 +725,29 @@ export class RpcStore {
    * 刪會話：pi 檔案丟資源回收桶（`.jsonl` + 側車）。
    *
    * 刪的是 active 會話時先開一個新的（`start` 會收掉舊進程），不然 pi 手上還握著已刪的路徑。
+   * `start` 失敗（工作區剛好搬走、pi 起不來）**不能讓整個刪除流程死掉**：
+   * 以前它一 throw 就跳過 `loadSessions()`，畫面會變成一顆會話都不剩 —— 看起來像清單被拔光。
    */
   async deleteSession(session: PiSession): Promise<void> {
     const cwd = this.cwd ?? settings.workspace;
     if (!cwd) return;
     const active = this.sessionFile === session.path || this.sessionPath === session.path;
     if (active && this.running) {
-      await this.start(cwd);
+      // 只是「把正在接的那顆放掉」，不是使用者要開新會話 → 不要彈規則選單
+      await this.start(cwd, undefined, undefined, { askRule: false }).catch(async () => {
+        // 起不來就至少把舊進程收掉，不然 pi 還握著要刪的檔
+        await this.stop().catch(() => {});
+      });
     } else if (active) {
       this.sessionPath = null;
       this.sessionFile = null;
     }
-    await invoke("delete_session", { workspace: cwd, path: session.path });
-    await this.loadSessions();
+    try {
+      await invoke("delete_session", { workspace: cwd, path: session.path });
+    } finally {
+      // 成不成都要重掃：失敗時清單也要回到真相，不能留在空白畫面
+      await this.loadSessions();
+    }
   }
 
   /**
@@ -744,8 +762,12 @@ export class RpcStore {
     const isActive = (session: PiSession): boolean =>
       this.sessionFile === session.path || this.sessionPath === session.path;
     if (targets.some(isActive)) {
-      if (this.running) await this.start(cwd);
-      else {
+      // 同上：刪除流程的重開不該問規則；起不來也要把舊進程收掉再繼續刪
+      if (this.running) {
+        await this.start(cwd, undefined, undefined, { askRule: false }).catch(async () => {
+          await this.stop().catch(() => {});
+        });
+      } else {
         this.sessionPath = null;
         this.sessionFile = null;
       }
@@ -760,6 +782,7 @@ export class RpcStore {
         errors.push(`${session.title || session.id.slice(0, 8)}：${e instanceof Error ? e.message : String(e)}`);
       }
     }
+    // 不管砍幾顆成功都要重掃，清單不能停在舊資料（或空白）
     await this.loadSessions();
     return { deleted, errors };
   }
@@ -775,7 +798,8 @@ export class RpcStore {
     if (!cwd) return;
     const keep = this.sessionFile ?? this.sessionPath ?? undefined;
     // reload 要把「現在這一段」帶回去，沒 session 檔（剛開還沒跑過）就靠這顆
-    await this.start(cwd, this.tier, keep);
+    // 但「重載擴展／設定」不是開新會話 → 不要問規則
+    await this.start(cwd, this.tier, keep, { askRule: false });
   }
 
   /** 換權限（不重啟 pi：extension 每次 tool_call 都重讀 gate.json）。 */
@@ -808,7 +832,9 @@ export class RpcStore {
     const cwd = this.cwd ?? this.workspace ?? settings.workspace;
     if (!cwd) return;
     try {
-      await this.start(cwd, tier, this.sessionFile ?? this.sessionPath ?? undefined);
+      await this.start(cwd, tier, this.sessionFile ?? this.sessionPath ?? undefined, {
+        askRule: false,
+      });
     } catch {
       /* start 失敗時 error 已經有訊息 */
     }
