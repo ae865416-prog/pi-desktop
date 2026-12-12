@@ -39,12 +39,15 @@
   /** 移動超過這個距離才進入拖曳（低於 15px 都還算「點一下」，不然手抖就變拖曳） */
   const DRAG_THRESHOLD = 15;
   /**
-   * 水平排序的換位門檻：游標跨過相鄰分頁「寬度 × 這個比率」的位置就讓位。
+   * 水平排序的換位門檻（對稱手感）：
    *
-   * 50%（中間）＝要拖到分頁一半才換；25% 往右極靈敏（跨過左四分之一就挿開），
-   * 往左則要退得比較多才會回去 —— 風實測選 25% 手感最順。
+   * - **往右**：游標跨過右側分頁的 **25%** 位置就挿到它後面（很靈敏，一推就讓）。
+   * - **往左**：要退進左側分頁的 **75%** 位置（＝右側 25%）才挿到它前面。
+   *
+   * 兩邊的「實際手臂距離」就一樣了：不用把分頁拖回它原本的左緣。
    */
-  const SORT_CROSS_RATIO = 0.25;
+  const SORT_CROSS_RIGHT = 0.25;
+  const SORT_CROSS_LEFT = 0.75;
   /** 拉回合併時，缺口佔位大概一個分頁寬 */
   const DOCK_SLOT_WIDTH = 108;
 
@@ -270,13 +273,19 @@
     const others = [...(strip?.querySelectorAll<HTMLElement>("[data-tab-key]") ?? [])].filter(
       (element) => element.dataset.tabKey !== state.key,
     );
-    let target = others.length;
-    for (let index = 0; index < others.length; index += 1) {
-      const rect = others[index].getBoundingClientRect();
-      if (event.clientX < rect.left + rect.width * SORT_CROSS_RATIO) {
-        target = index;
-        break;
-      }
+    const rects = others.map((element) => element.getBoundingClientRect());
+    let target = state.from;
+    // 往右：從自己右邊第一顆開始往右掃，跨過它的 25% 就插到它後面
+    for (let index = state.from; index < rects.length; index += 1) {
+      const rect = rects[index];
+      if (event.clientX > rect.left + rect.width * SORT_CROSS_RIGHT) target = index + 1;
+      else break;
+    }
+    // 往左：從自己左邊第一顆開始往左掃，退進它的 75%（右側 25%）才插到它前面
+    for (let index = state.from - 1; index >= 0; index -= 1) {
+      const rect = rects[index];
+      if (event.clientX < rect.left + rect.width * SORT_CROSS_LEFT) target = index;
+      else break;
     }
     if (target !== state.from && target >= 0 && target <= others.length) {
       sessions.moveTab(state.from, target);
