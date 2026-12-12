@@ -34,6 +34,9 @@
   - **RPC 模式的關鍵**：擴展的 TUI overlay 在 `--mode rpc` 不存在（`ctx.mode !== "tui"`），所以問答搬到 GUI；選擇用 `rpc_open_session{rulePick}` → Rust 設 `PI_DESKTOP_AGENTRULE_PICK` → 擴展在 `session_start` 讀走並 `recordPick()`。沒有競態（不靠共用 pending 檔）。
   - 實機證據：選 `sasa.md` 的新會話 jsonl 有 `custom:agentrule.pick`、full prompt 內「莎莎」1 筆「奈奈」0 筆；按「用預設」的新會話沒有 pick entry、「奈奈」1 筆——**注入確實走 `contextFiles` 換檔**。
   - 改了全域檔 `~/.pi/agent/extensions/agentrule.ts`（只動 `session_start` 的 mode 分支），備份在 `tmp/agentrule.ts.bak`。
+- **刪會話連外層資料夾一起進回收桶**：`sessions.rs` 的 `delete_session` 尾端多一段 `emptied_workspace_dir`。
+  - 只丟 `sessions/` 的**直接子目錄**（根目錄本身永不動），而且必須真的空（連隱藏檔、空子資料夾都算）—— 同一工作區還有別的會話就不會空，自然不會誤刪。
+  - 舊行為留下的 8 個空殼已用資源回收桶清掉（`Microsoft.VisualBasic.FileIO` SendToRecycleBin，可還原）；目前 `cargo test` **90 passed**。
 
 ## 下一步
 
