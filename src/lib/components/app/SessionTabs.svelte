@@ -26,6 +26,7 @@
   import { settings } from "$lib/settings.svelte.js";
   import { toasts } from "$lib/toast.svelte.js";
   import { isDetachedShell as isDetached } from "$lib/windowShell.js";
+  import { clip, insertionIndex, sortTargetIndex, tabLabels } from "$lib/tabOrder.js";
   import {
     DOCK_PREVIEW_EVENT,
     dockSession,
@@ -39,15 +40,8 @@
   /** 移動超過這個距離才進入拖曳（低於 15px 都還算「點一下」，不然手抖就變拖曳） */
   const DRAG_THRESHOLD = 15;
   /**
-   * 水平排序的換位門檻（對稱手感）：
-   *
-   * - **往右**：游標跨過右側分頁的 **25%** 位置就挿到它後面（很靈敏，一推就讓）。
-   * - **往左**：要退進左側分頁的 **75%** 位置（＝右側 25%）才挿到它前面。
-   *
-   * 兩邊的「實際手臂距離」就一樣了：不用把分頁拖回它原本的左緣。
+   * 水平排序的換位門檻（往右 25%／往左 75%）搬去 `$lib/tabOrder.ts`，那邊有 vitest 顧著。
    */
-  const SORT_CROSS_RIGHT = 0.25;
-  const SORT_CROSS_LEFT = 0.75;
   /** 拉回合併時，缺口佔位大概一個分頁寬 */
   const DOCK_SLOT_WIDTH = 108;
 
@@ -125,32 +119,9 @@
     return () => void off.then((unlisten) => unlisten());
   });
 
-  /** 分頁標題只留前面幾個字（完整文字放 title 提示） */
-  function clip(text: string, max = 12): string {
-    const flat = text.replace(/\s+/g, " ").trim();
-    return flat.length > max ? `${flat.slice(0, max)}…` : flat;
-  }
-
-  /**
-   * 分頁標題＝會話標題前幾個字；還沒取名就用工作區資料夾名（跟獨立視窗標題一致），
-   * 撞名（例如同工作區兩顆新會話）才補 #2 #3。
-   */
+  /** 分頁標題：規則在 `$lib/tabOrder.ts`（會話名 → 資料夾名 → 撞名補 #2 #3） */
   const labels = $derived.by(() => {
-    const base = new Map<string, string>();
-    for (const store of tabs) {
-      const title = store.sessionTitle?.trim();
-      const folder = store.workspace?.split(/[\\/]/).filter(Boolean).pop();
-      base.set(store.key, title ? clip(title) : clip(folder ?? "新會話"));
-    }
-    const seen = new Map<string, number>();
-    const out = new Map<string, string>();
-    for (const store of tabs) {
-      const name = base.get(store.key) ?? "新會話";
-      const count = (seen.get(name) ?? 0) + 1;
-      seen.set(name, count);
-      out.set(store.key, count > 1 ? `${name} #${count}` : name);
-    }
-    // 獨立視窗那幾顆：本地有 store 就用它的標題，沒有就用標題列上顯示的字
+    const out = tabLabels(tabs);
     for (const key of ghosts) {
       const store = sessions.all.find((item) => item.key === key);
       const title = store?.sessionTitle?.trim();
@@ -194,12 +165,7 @@
   function insertionAt(clientX: number): number | null {
     if (!strip) return null;
     const items = [...strip.querySelectorAll<HTMLElement>("[data-tab-index]")];
-    for (let index = 0; index < items.length; index += 1) {
-      const rect = items[index].getBoundingClientRect();
-      // 游標跨過 50% 中線就算插到這顆前面（Chrome 判定）
-      if (clientX < rect.left + rect.width / 2) return index;
-    }
-    return items.length;
+    return insertionIndex(items.map((item) => item.getBoundingClientRect()), clientX);
   }
 
   function onPointerDown(event: PointerEvent, store: RpcStore, index: number): void {
@@ -274,20 +240,9 @@
       (element) => element.dataset.tabKey !== state.key,
     );
     const rects = others.map((element) => element.getBoundingClientRect());
-    let target = state.from;
-    // 往右：從自己右邊第一顆開始往右掃，跨過它的 25% 就插到它後面
-    for (let index = state.from; index < rects.length; index += 1) {
-      const rect = rects[index];
-      if (event.clientX > rect.left + rect.width * SORT_CROSS_RIGHT) target = index + 1;
-      else break;
-    }
-    // 往左：從自己左邊第一顆開始往左掃，退進它的 75%（右側 25%）才插到它前面
-    for (let index = state.from - 1; index >= 0; index -= 1) {
-      const rect = rects[index];
-      if (event.clientX < rect.left + rect.width * SORT_CROSS_LEFT) target = index;
-      else break;
-    }
-    if (target !== state.from && target >= 0 && target <= others.length) {
+    // 換位門檻（往右 25%／往左 75%）在 `tabOrder.ts`，這裡只管拿 DOM rect
+    const target = sortTargetIndex(rects, state.from, event.clientX);
+    if (target !== null) {
       sessions.moveTab(state.from, target);
       state.from = target;
     }

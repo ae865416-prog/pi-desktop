@@ -18,15 +18,18 @@ import { RpcStore } from "$lib/rpcSession.svelte.js";
 import { onTabsRequest, publishTabs } from "$lib/tabsSync.js";
 import { settings } from "$lib/settings.svelte.js";
 import { toasts } from "$lib/toast.svelte.js";
+import { insertVisibleAt as insertOpenedAt, reorderOpened } from "$lib/tabOrder.js";
 import { cleanWorkspacePath } from "$lib/utils.js";
 import { isDetachedShell } from "$lib/windowShell.js";
 import {
+  CLOSED_EVENT,
   DOCK_EVENT,
   detachSession,
   focusDetached as focusDetachedWindow,
   listDetached,
   onDetachedChange,
   watchDetachedWindows,
+  type ClosedPayload,
   type DockPayload,
 } from "$lib/windows.js";
 import { listen } from "@tauri-apps/api/event";
@@ -297,17 +300,15 @@ class SessionsStore {
 
   /** 拖曳排序：把第 `from` 個分頁搬到第 `to` 個位置 */
   moveTab(from: number, to: number): void {
-    const keys = this.openSessions.map((store) => store.key);
-    if (from === to || from < 0 || to < 0 || from >= keys.length || to >= keys.length) return;
-    const [moved] = keys.splice(from, 1);
-    keys.splice(to, 0, moved);
-    // 只重排「有分頁的」那幾個位置，空殼留在原位
-    let index = 0;
-    this.order = this.order.map((key) => {
-      if (!this.#runtimes.get(key)?.opened) return key;
-      const next = keys[index++] ?? key;
-      return next;
-    });
+    const visible = this.openSessions.map((store) => store.key);
+    // 只重排「有分頁的」那幾個位置，空殼留在原位（規則在 `tabOrder.ts`，有 vitest 顧著）
+    this.order = reorderOpened(
+      this.order,
+      (key) => this.#runtimes.get(key)?.opened === true,
+      from,
+      to,
+      visible,
+    );
   }
 
   /**
@@ -320,15 +321,7 @@ class SessionsStore {
     const others = this.openSessions
       .map((store) => store.key)
       .filter((candidate) => candidate !== key);
-    const clamped = Math.max(0, Math.min(slot, others.length));
-    const from = this.order.indexOf(key);
-    if (from < 0) return;
-    const anchor = others[clamped];
-    // order 是完整清單（含外移中的），先把自己抽掉再找錨點
-    const rest = this.order.filter((candidate) => candidate !== key);
-    const to = anchor ? rest.indexOf(anchor) : rest.length;
-    rest.splice(to < 0 ? rest.length : to, 0, key);
-    this.order = rest;
+    this.order = insertOpenedAt(this.order, others, key, slot);
   }
 
   /**
@@ -574,6 +567,11 @@ class SessionsStore {
     await listen<DockPayload>(DOCK_EVENT, (event) => {
       const id = event.payload?.sessionId;
       if (id) void this.attachBack(id);
+    });
+    // 獨立視窗的「關閉並收掉進程」：進程那邊已經殺了，這裡只負責把分頁清掉
+    await listen<ClosedPayload>(CLOSED_EVENT, (event) => {
+      const id = event.payload?.sessionId;
+      if (id) void this.close(id);
     });
   }
 

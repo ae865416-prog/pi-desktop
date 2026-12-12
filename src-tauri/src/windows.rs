@@ -31,6 +31,8 @@ pub const EVENT_WINDOWS_CHANGED: &str = "windows://changed";
 pub const EVENT_DOCK: &str = "dock://dock";
 /// 拖曳中預覽：`{ sessionId, inside }`，主視窗畫停靠槽、獨立視窗畫提示條。
 pub const EVENT_DOCK_PREVIEW: &str = "dock://preview";
+/// 只發給主視窗：這顆會話「關閉並收掉進程」了，分頁也要一起移除。
+pub const EVENT_CLOSED: &str = "dock://closed";
 
 const LABEL_PREFIX: &str = "detached-";
 /// 主視窗頂部熱區的高度（CSS px）：標題列＋分頁列，靠 `scale_factor` 換算。
@@ -113,6 +115,14 @@ struct DockPayload {
     /// manual＝按了「合併回主視窗」／ghost 右鍵；drag＝拖到分頁列旁邊停手；
     /// window-closed＝使用者直接關掉獨立視窗（分頁要回來，但不要殺進程）
     reason: &'static str,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClosedPayload {
+    session_id: String,
+    /// 進程真的有被收掉嗎（休眠分頁早就不在池裡 → `false`，前端只是收分頁）
+    killed: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -524,6 +534,42 @@ fn dock_internal(app: &AppHandle, session_id: &str, reason: &'static str) -> Res
     }
     let _ = app.emit_to("main", EVENT_DOCK, dock_payload(session_id, reason));
     broadcast(app, prune(app, &registry)?);
+    Ok(())
+}
+
+/// 獨立視窗的「關閉並收掉進程」：真的把這顆會話關掉（不是換個 webview 住）。
+///
+/// OS 的 X 按鈕走的是 dock（`Destroyed` → `dock://dock`：進程留著、分頁回來），
+/// 所以「連 pi 一起殺」一定要有這個明確入口。順序有差：
+/// 先從 registry 移除（Destroyed 處理器才不會補發 `dock://dock`）→ 再殺進程 →
+/// 收視窗 → 通知主視窗把分頁也關掉。
+#[tauri::command]
+pub async fn close_detached_session(app: AppHandle, session_id: String) -> Result<(), String> {
+    let session_id = session_id.trim().to_string();
+    if session_id.is_empty() {
+        return Err("sessionId 不能是空的".to_string());
+    }
+    let registry = app.state::<WindowRegistry>();
+    let entry = lock_registry(&registry)?.remove(&session_id);
+    // 池裡沒有這顆（休眠分頁、進程早就結束）也算成功，只是 killed = false
+    let killed = crate::rpc::close_session(&app, &session_id);
+    if let Some(info) = &entry {
+        if let Ok(mut tracker) = app.state::<DockTracker>().0.lock() {
+            tracker.remove(&info.label);
+        }
+        if let Some(window) = app.get_webview_window(&info.label) {
+            let _ = window.destroy();
+        }
+    }
+    let _ = app.emit_to(
+        "main",
+        EVENT_CLOSED,
+        ClosedPayload {
+            session_id: session_id.clone(),
+            killed,
+        },
+    );
+    broadcast(&app, prune(&app, &registry)?);
     Ok(())
 }
 

@@ -186,10 +186,12 @@ class CapabilitiesStore {
   /** 設定中心開著沒（`⚙️ 設定`／`🧩 能力`／模型捷徑都叫得動，所以放 store 不放元件 props） */
   centerOpen = $state(false);
   /** 設定中心目前停在那一頁 */
-  centerTab = $state<"providers" | "skills" | "mcp" | "extensions" | "tools">("providers");
+  centerTab = $state<"providers" | "skills" | "mcp" | "extensions" | "tools" | "rules">(
+    "providers",
+  );
 
   openCenter(
-    tab: "providers" | "skills" | "mcp" | "extensions" | "tools" = "providers",
+    tab: "providers" | "skills" | "mcp" | "extensions" | "tools" | "rules" = "providers",
   ): void {
     this.centerTab = tab;
     this.centerOpen = true;

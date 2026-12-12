@@ -15,6 +15,7 @@
   import Loader from "@lucide/svelte/icons/loader-circle";
   import Plug from "@lucide/svelte/icons/plug";
   import Check from "@lucide/svelte/icons/check";
+  import RotateCw from "@lucide/svelte/icons/rotate-cw";
   import SlidersHorizontal from "@lucide/svelte/icons/sliders-horizontal";
 
   let { workspace }: { workspace: string | null } = $props();
@@ -31,6 +32,48 @@
   let saving = $state(false);
   /** 目前展開進階設定的模型（同一個再點一下收起來） */
   let advanced = $state<{ provider: string; model: ProviderModel } | null>(null);
+
+  /**
+   * 清單上每列的連線測試狀態（跟表單那份 `probing`／`probed` 分開）。
+   *
+   * 存檔時才會「先測再存」，但既有供應商可能是昨天存的——金鑰被退、端點搬走
+   * 都要到真的對話才發現。所以每列給一顆：測通了標綠，失敗就地變「重試」，
+   * 不用為了重測再進編輯（金鑰不用重打，後端會撈 models.json 那把）。
+   */
+  let rowProbe = $state<
+    Record<string, { busy: boolean; error: string | null; count: number }>
+  >({});
+
+  function setRowProbe(
+    name: string,
+    value: { busy: boolean; error: string | null; count: number },
+  ): void {
+    rowProbe = { ...rowProbe, [name]: value };
+  }
+
+  async function probeRow(provider: ProviderInfo): Promise<void> {
+    if (rowProbe[provider.name]?.busy) return;
+    setRowProbe(provider.name, { busy: true, error: null, count: 0 });
+    try {
+      const ids = await capabilities.testProvider(
+        provider.baseUrl,
+        "",
+        provider.api,
+        provider.name,
+      );
+      setRowProbe(provider.name, {
+        busy: false,
+        error: ids.length === 0 ? "連得上，但 /models 沒回任何模型" : null,
+        count: ids.length,
+      });
+    } catch (e) {
+      setRowProbe(provider.name, {
+        busy: false,
+        error: e instanceof Error ? e.message : String(e),
+        count: 0,
+      });
+    }
+  }
 
   function editAdvanced(providerName: string, model: ProviderModel): void {
     advanced =
@@ -299,6 +342,7 @@
   {:else}
     <ul class="flex flex-col gap-1">
       {#each capabilities.providers as provider (provider.name)}
+        {@const probe = rowProbe[provider.name]}
         <li class="flex items-start gap-2 rounded-md border border-border/60 px-2.5 py-2">
           <div class="min-w-0 flex-1">
             <div class="flex items-center gap-1.5">
@@ -338,6 +382,17 @@
               {/if}
             </div>
 
+            {#if probe && !probe.busy}
+              <p
+                class="mt-1 truncate text-[10px] {probe.error
+                  ? 'text-destructive'
+                  : 'text-emerald-500'}"
+                title={probe.error ?? "連線正常"}
+              >
+                {probe.error ?? `連線 OK · /models 回 ${probe.count} 個模型`}
+              </p>
+            {/if}
+
             {#if advanced && advanced.provider === provider.name}
               <div class="mt-2">
                 <ModelAdvanced
@@ -350,6 +405,25 @@
               </div>
             {/if}
           </div>
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            title={probe?.busy
+              ? "測試中…"
+              : probe?.error
+                ? `測試失敗：${probe.error}（點一下重試）`
+                : "測連線（不用重打金鑰）"}
+            disabled={probe?.busy}
+            onclick={() => void probeRow(provider)}
+          >
+            {#if probe?.busy}
+              <Loader class="size-3 animate-spin" />
+            {:else if probe?.error}
+              <RotateCw class="size-3 text-destructive" />
+            {:else}
+              <Plug class="size-3" />
+            {/if}
+          </Button>
           <Button size="icon-xs" variant="ghost" title="進階設定" onclick={() => editAdvanced(provider.name, provider.models[0])}>
             <SlidersHorizontal class="size-3" />
           </Button>

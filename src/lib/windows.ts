@@ -24,6 +24,8 @@ export const WINDOWS_CHANGED_EVENT = "windows://changed";
 export const DOCK_EVENT = "dock://dock";
 /** 拖曳中預覽（主視窗畫停靠槽、獨立視窗畫提示條） */
 export const DOCK_PREVIEW_EVENT = "dock://preview";
+/** 只發給主視窗：這顆會話連進程一起關掉了，分頁也要移除 */
+export const CLOSED_EVENT = "dock://closed";
 
 export interface DetachedInfo {
   sessionId: string;
@@ -88,6 +90,22 @@ export function detachSession(
 /** 收回主視窗：關掉那個 webview，進程留著 */
 export function dockSession(sessionId: string): Promise<void> {
   return invoke("dock_session", { sessionId });
+}
+
+/**
+ * 關閉並收掉進程：真的把這顆會話關掉（等於主視窗分頁的 ✕）。
+ *
+ * 跟 `dockSession` 差在「進程還要不要」：X 按鈕走 dock，這個走真的關。
+ */
+export function closeDetachedSession(sessionId: string): Promise<void> {
+  return invoke("close_detached_session", { sessionId });
+}
+
+/** 主視窗收到的事件：那顆會話已經連進程一起關掉了 */
+export interface ClosedPayload {
+  sessionId: string;
+  /** 進程真的有被收掉嗎（休眠分頁早就不在池裡 → false） */
+  killed: boolean;
 }
 
 /** 把某顆獨立視窗叫到前景（主視窗點 ghost 分頁用） */

@@ -85,6 +85,8 @@ pub struct RuntimeTool {
     pub name: String,
     pub exposure: Option<String>,
     pub source: Option<String>,
+    /// pi 自己寫的說明（舊版 extension 沒這欄，缺了就顯示空字串）
+    pub description: Option<String>,
 }
 
 /// 快照目錄：**每顆會話一份**，由 `rpc_open_session` 用 `PI_DESKTOP_RUNTIME_FILE`
@@ -470,7 +472,8 @@ fn apply_snapshot(out: &mut Vec<ToolInfo>, defaults: &[String], snapshot: &Runti
         out.push(ToolInfo {
             name: item.name.clone(),
             label: item.name.clone(),
-            description: String::new(),
+            // 快照有 description 就用它（`ctx_*` 這類靜態掃不到的才有說明可看）
+            description: item.description.clone().unwrap_or_default(),
             kind: "runtime".into(),
             // 快照裡有它，代表 pi 真的註冊了；開不開看 active
             enabled: compute_enabled(defaults, &item.name, is_active),
@@ -691,11 +694,13 @@ mod tests {
                     name: "read".into(),
                     exposure: Some("direct".into()),
                     source: None,
+                    description: None,
                 },
                 RuntimeTool {
                     name: "ctx_execute".into(),
                     exposure: Some("direct".into()),
                     source: Some("context-mode".into()),
+                    description: Some("跑一段程式，只把答案印回來".into()),
                 },
             ],
             active: vec!["read".into(), "ctx_execute".into()],
@@ -717,6 +722,8 @@ mod tests {
         assert_eq!(ctx.kind, "runtime");
         assert!(ctx.enabled);
         assert_eq!(ctx.source.as_deref(), Some("context-mode"));
+        // 快照裡的 description 要帶到 UI，不然「執行期」那區全是沒說明的名字
+        assert_eq!(ctx.description, "跑一段程式，只把答案印回來");
     }
 
     /// 多顆 pi 各寫各的快照：要讀「最後寫入」的那份，不是目錄裡第一個

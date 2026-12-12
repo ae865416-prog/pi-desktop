@@ -1,4 +1,5 @@
 mod capabilities;
+mod agentrule;
 mod files;
 mod git;
 mod models;
@@ -108,6 +109,10 @@ pub fn run() {
             ping,
             initial_workspace,
             rpc::rpc_open_session,
+            agentrule::read_agent_rule,
+            agentrule::set_agent_rule_enabled,
+            agentrule::add_agent_rule,
+            agentrule::remove_agent_rule,
             rpc::rpc_close_session,
             rpc::rpc_pool_status,
             rpc::rpc_send,
@@ -115,6 +120,7 @@ pub fn run() {
             rpc::rpc_set_tier,
             windows::detach_session,
             windows::dock_session,
+            windows::close_detached_session,
             windows::list_detached,
             windows::focus_detached,
             windows::set_tab_strip_rect,

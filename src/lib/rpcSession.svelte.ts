@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { isSessionViewed } from "$lib/active.js";
+import { agentRule } from "$lib/agentRule.svelte.js";
 import { ChangesStore } from "$lib/changes.svelte.js";
 import { ComposerStore } from "$lib/composer.svelte.js";
 import { OperationsStore } from "$lib/operations.svelte.js";
@@ -534,6 +535,9 @@ export class RpcStore {
     // 接舊會話：key 一定要跟 `rememberTier` 同一套（`tierKey`），不然記住的永遠對不上
     const sessionKey = session ? tierKey(session, workspace) : null;
     const wanted = tier ?? (sessionKey ? tierFor(sessionKey) : DEFAULT_TIER);
+    // 「規則」面板：只有**新會話**才問（接續舊會話沿用當時的選擇，不要再問一次）。
+    // 放在 stop 之前：使用者按 Esc 只是用預設 AGENTS.md，不是取消開會話。
+    const rulePick = session ? null : await agentRule.askForNewSession();
     await this.stop();
     this.#reset();
     // 先掛 listener 再啟動，否則會漏掉開頭的事件
@@ -544,6 +548,7 @@ export class RpcStore {
         cwd: workspace,
         tier: wanted,
         session: session ?? null,
+        rulePick,
       });
       this.running = true;
       // 這顆會話從「空殼」變成「開著的」→ 分頁列才会開始畫它（第 4 期）

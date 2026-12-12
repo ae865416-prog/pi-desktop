@@ -22,9 +22,11 @@
   import McpTab from "$lib/components/app/capabilities/McpTab.svelte";
   import ExtensionsTab from "$lib/components/app/capabilities/ExtensionsTab.svelte";
   import ToolsTab from "$lib/components/app/capabilities/ToolsTab.svelte";
+  import RulesTab from "$lib/components/app/capabilities/RulesTab.svelte";
   import Wrench from "@lucide/svelte/icons/wrench";
+  import ScrollText from "@lucide/svelte/icons/scroll-text";
 
-  type TabKey = "providers" | "skills" | "mcp" | "extensions" | "tools";
+  type TabKey = "providers" | "skills" | "mcp" | "extensions" | "tools" | "rules";
 
   const tabs: { key: TabKey; label: string; hint: string; icon: typeof Cpu }[] = [
     { key: "providers", label: "模型供應商", hint: "models.json", icon: Cpu },
@@ -32,6 +34,7 @@
     { key: "mcp", label: "MCP 伺服器", hint: "mcp.json", icon: Plug },
     { key: "extensions", label: "擴展", hint: "extensions", icon: Puzzle },
     { key: "tools", label: "Agent 工具", hint: "defaultTools", icon: Wrench },
+    { key: "rules", label: "規則", hint: "agentrule-state.json", icon: ScrollText },
   ];
 
   const workspace = $derived(rpc.cwd ?? null);
@@ -152,6 +155,8 @@
           <McpTab {workspace} />
         {:else if capabilities.centerTab === "tools"}
           <ToolsTab {workspace} />
+        {:else if capabilities.centerTab === "rules"}
+          <RulesTab />
         {:else}
           <ExtensionsTab {workspace} />
         {/if}

@@ -349,6 +349,9 @@ pub(crate) fn build_pi_command(
 }
 
 /// 新介面：開一顆會話（同一個 sessionId 重開就先砍舊的再開）。
+///
+/// `rule_pick`：桌面版「規則」面板選的規檔名（純檔名，例：`sasa.md`）。
+/// 用環境變數交給 agentrule 擴展，RPC 模式不彈 TUI 選單；不合法／不存在就當沒選。
 #[tauri::command]
 pub fn rpc_open_session(
     app: AppHandle,
@@ -358,6 +361,7 @@ pub fn rpc_open_session(
     session: Option<String>,
     extra_args: Option<Vec<String>>,
     tier: Option<String>,
+    rule_pick: Option<String>,
 ) -> Result<RpcStartInfo, String> {
     if session_id.trim().is_empty() {
         return Err("sessionId 不能是空的".to_string());
@@ -370,6 +374,7 @@ pub fn rpc_open_session(
         session.as_deref(),
         &extra_args.unwrap_or_default(),
         tier.as_deref(),
+        rule_pick.as_deref(),
     )
 }
 
@@ -382,6 +387,7 @@ fn open_session_inner(
     session: Option<&str>,
     extra: &[String],
     tier: Option<&str>,
+    rule_pick: Option<&str>,
 ) -> Result<RpcStartInfo, String> {
     let cwd_path = PathBuf::from(cwd);
     if !cwd_path.is_dir() {
@@ -414,7 +420,12 @@ fn open_session_inner(
 
     let bin = resolve_pi_bin();
     let trust = trust::read_decision(&trust::state_file(app)?, cwd);
-    let mut child = build_pi_command(&bin, &cwd_path, session, extra, Some(&gate), trust)
+    let mut command = build_pi_command(&bin, &cwd_path, session, extra, Some(&gate), trust);
+    // 「規則」面板選的規檔：擴展在 session_start 讀這個環境變數（RPC 模式沒有 TUI 選單）
+    if let Some(pick) = crate::agentrule::sanitize_pick(rule_pick) {
+        command.env(crate::agentrule::PICK_ENV, pick);
+    }
+    let mut child = command
         .spawn()
         .map_err(|e| format!("啟動 pi 失敗（{bin}）：{e}"))?;
 
@@ -534,15 +545,35 @@ pub fn rpc_close_session(pool: State<'_, RpcPool>, session_id: Option<String>) -
     let mut guard = pool.0.lock().map_err(|_| "RPC 池的鎖壞了".to_string())?;
     let keys: Vec<String> = guard.keys().cloned().collect();
     let key = pick_session_id(&keys, session_id.as_deref())?;
-    if let Some(mut session) = guard.remove(&key) {
+    kill_session_in(&mut guard, &key);
+    // 刻意**不**清 detached.json：同一顆會話（sessionFile）之後再開，位置還能沿用，
+    // 靠 DETACHED_MAX 自動汰舊就夠。
+    Ok(())
+}
+
+/// 從池裡拔掉一顆並砍掉它的進程（含 bun 殼底下真的 node 小孩）。
+fn kill_session_in(pool: &mut std::collections::HashMap<String, SessionRuntime>, key: &str) {
+    if let Some(mut session) = pool.remove(key) {
         // 先連小孩一起砍（bun 啟動殼 → node），再收殼本身
         kill_tree(session.pid);
         let _ = session.child.kill();
         let _ = session.child.wait();
     }
-    // 刻意**不**清 detached.json：同一顆會話（sessionFile）之後再開，位置還能沿用，
-    // 靠 DETACHED_MAX 自動汰舊就夠。
-    Ok(())
+}
+
+/// 收掉指定會話的 pi 進程（給別的命令用，例如獨立視窗的「關閉並收掉」）。
+///
+/// 池裡沒有這顆就當作早就收乾淨了，回 `false` 讓呼叫端自己決定要不要報錯。
+pub(crate) fn close_session(app: &AppHandle, session_id: &str) -> bool {
+    let Some(pool) = app.try_state::<RpcPool>() else {
+        return false;
+    };
+    let Ok(mut guard) = pool.0.lock() else {
+        return false;
+    };
+    let existed = guard.contains_key(session_id);
+    kill_session_in(&mut guard, session_id);
+    existed
 }
 
 /// 指定會話的 pid（沒指名就是唯一那顆）。

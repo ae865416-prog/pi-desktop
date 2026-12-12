@@ -7,6 +7,7 @@
   import PinOff from "@lucide/svelte/icons/pin-off";
   import Play from "@lucide/svelte/icons/play";
   import Puzzle from "@lucide/svelte/icons/puzzle";
+  import ScrollText from "@lucide/svelte/icons/scroll-text";
   import RefreshCw from "@lucide/svelte/icons/refresh-cw";
   import Search from "@lucide/svelte/icons/search";
   import Settings from "@lucide/svelte/icons/settings";
@@ -712,6 +713,15 @@
       {#if capabilities.enabledCount > 0}
         <span class="tabular-nums opacity-70">{capabilities.enabledCount}</span>
       {/if}
+    </button>
+    <button
+      type="button"
+      class="flex min-w-0 flex-1 items-center gap-1 rounded px-1 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground"
+      title="規則：開新會話時用哪份 .md 代替全域 AGENTS.md"
+      onclick={() => capabilities.openCenter("rules")}
+    >
+      <ScrollText class="size-3" />
+      <span class="truncate">規則</span>
     </button>
   </div>
 

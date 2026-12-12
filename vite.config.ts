@@ -1,4 +1,4 @@
-import { defineConfig } from "vite";
+import { defineConfig } from "vitest/config";
 import { fileURLToPath } from "node:url";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import tailwindcss from "@tailwindcss/vite";
@@ -29,6 +29,13 @@ export default defineConfig({
   },
 
   envPrefix: ["VITE_", "TAURI_ENV_*"],
+
+  // 前端單元測試：只跑純邏輯（`src/**/*.test.ts`），不載 Svelte 元件。
+  // Tauri 那層照舊用 `cargo test`；UI 行為還是靠 CDP 實機驗。
+  test: {
+    include: ["src/**/*.test.ts"],
+    environment: "node",
+  },
 
   build: {
     // Windows 走 WebView2（Chromium）；只有 macOS/Linux 才退回 safari 基準

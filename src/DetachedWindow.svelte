@@ -9,6 +9,7 @@
   import { onMount } from "svelte";
   import Minimize2 from "@lucide/svelte/icons/minimize-2";
   import Layers from "@lucide/svelte/icons/layers";
+  import X from "@lucide/svelte/icons/x";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { listen } from "@tauri-apps/api/event";
   import { invoke } from "@tauri-apps/api/core";
@@ -24,6 +25,7 @@
   import { shellSessionId } from "$lib/windowShell.js";
   import {
     DOCK_PREVIEW_EVENT,
+    closeDetachedSession,
     detachSession,
     dockSession,
     focusDetached as focusDetachedWindow,
@@ -187,6 +189,47 @@
       docking = false;
     }
   }
+
+  /**
+   * 關閉並收掉進程（真的關掉，不是換個 webview 住）。
+   *
+   * 這裡刻意不做「按了就殺」：獨立視窗的 ✕ 很容易跟「合併回主視窗」搞混，
+   * 誤按就把一顆跑很久的會話收了。所以第二次點才算數，3 秒沒點就自己取消。
+   */
+  let closing = $state(false);
+  let confirmClose = $state(false);
+  let confirmTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function askClose(): void {
+    if (!shellSessionId || closing) return;
+    if (!confirmClose) {
+      confirmClose = true;
+      if (confirmTimer) clearTimeout(confirmTimer);
+      confirmTimer = setTimeout(() => {
+        confirmClose = false;
+        confirmTimer = null;
+      }, 3000);
+      return;
+    }
+    if (confirmTimer) {
+      clearTimeout(confirmTimer);
+      confirmTimer = null;
+    }
+    confirmClose = false;
+    void closeForReal();
+  }
+
+  async function closeForReal(): Promise<void> {
+    if (!shellSessionId || closing) return;
+    closing = true;
+    try {
+      // 後端殺進程、destroy 這個 webview，順便叫主視窗把分頁收掉
+      await closeDetachedSession(shellSessionId);
+    } catch (e) {
+      closing = false;
+      toasts.show(e instanceof Error ? e.message : String(e), "error");
+    }
+  }
 </script>
 
 <div
@@ -248,6 +291,17 @@
       <Button variant="ghost" size="sm" class="h-6 gap-1 px-2 text-xs" onclick={dock} disabled={docking}>
         <Minimize2 class="size-3" />
         合併回主視窗
+      </Button>
+      <Button
+        variant={confirmClose ? "destructive" : "ghost"}
+        size="sm"
+        class="h-6 gap-1 px-2 text-xs"
+        title="關掉這個視窗，並把 pi 進程一起收掉（跟主視窗分頁的 ✕ 一樣）"
+        onclick={askClose}
+        disabled={closing}
+      >
+        <X class="size-3" />
+        {closing ? "收掉中…" : confirmClose ? "再點一次確定" : "關閉"}
       </Button>
     </span>
   </header>

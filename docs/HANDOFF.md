@@ -7,11 +7,11 @@
   - 拉出去＝**越線即刻生視窗**：離開分頁列 28px（或游標出視窗）就 `detach_session{follow:true}`，建好 60ms 後另一條執行緒叫 `start_dragging()` 把拖曳交給 OS（零延遲，沒有判斷緩衝）。
   - 拉回去＝**游標＋左鍵放開**：`spawn_dock_watcher` 10ms 輪詢 `GetCursorPos`／`GetAsyncKeyState`，熱區＝主視窗頂部 80 CSS px（左右各 24），游標進就亮綠框、`down→up` 立刻合併。
   - 前端：`windows.ts`／`windowShell.ts`／`DetachedWindow.svelte`（`main.ts` 動態分殼）／`sessions.attachDetached`→`RpcStore.attachRunning`（接管既有進程，**不**呼叫 `rpc_open_session`）。
-  - 生命週期：分頁 ✕＝殺進程；detach／dock／關掉獨立視窗**都不動進程**。實測 pid 全程不變。
+  - 生命週期：分頁 ✕＝殺進程；detach／dock／**關掉獨立視窗（OS 的 X）**都不動進程；只有獨立視窗那顆「關閉」按鈕會連進程一起收。實測 pid 全程不變。
   - **幾何記憶**：`window_state.rs` 多存一份 `detached.json`，鍵是本會話的 `sessionFile`（`detach_session` 的 `memoryKey`），拖到哪、開多大都記住（Moved／Resized 節流 600ms 寫檔）；dock 與關分頁都**不清**，靠 24 筆上限汰舊。
   - **重啟還原**：`settings.openTabs[].detached` ＋ `sessions.parkedIds`；開程式 `restoreDetached()` 最多自動擺回 2 颗（位置從 `detached.json` 回來），其餘留 ghost 等點——跟「不要一次 spawn 一堆 pi」的規則一致。
   - **獨立視窗切換會話**：頂部「切換」選單（`src/lib/tabsSync.ts` 廣播分頁清單＋`rpc_pool_status`）。選到主視窗那顆＝先 detach 它、再 `dock_session` 自己（進程都不重開）；選到別的獨立視窗＝把那顆叫到前景。
-  - **分頁互動（Chrome 模型）**：水平拖曳＝即時排序（**對稱門檻**：往右跨右側分頁的 25% 就換（`SORT_CROSS_RIGHT`），往左要退進左側分頁的 75%（`SORT_CROSS_LEFT`）；其他分頁 `animate:flip` 150ms 擠開；拖曳中不出現任何文字框）。**垂直 28px** 或游標出視窗就**零延遲**外移。
+  - **分頁互動（Chrome 模型）**：水平拖曳＝即時排序（**對稱門檻**：往右跨右側分頁的 25% 就換（`SORT_CROSS_RIGHT`），往左要退進左側分頁的 75%（`SORT_CROSS_LEFT`）；兩條規則在 `src/lib/tabOrder.ts`，vitest 顧著。其他分頁 `animate:flip` 150ms 擠開；拖曳中不出現任何文字框）。**垂直 28px** 或游標出視窗就**零延遲**外移。
   - **拉回合併改 Chrome 式插槽**：Rust 的 `dock://preview` 帶 `cursorX`／`scale`，主視窗算出缺口位置並留一個分頁寬的空位（`data-dock-slot`），放開按那個位置插回去（`pendingDockIndex` → `insertVisibleAt`），不再一律塞最右邊。
   - **不做「拖到別的獨立視窗互換」**：那隻手勢跟「越線即彈窗」互斥，已整組移除（前端、Rust `window_at`／`hand_off_to`、探針都清掉）。
   - **新視窗不閃白**：`WebviewWindowBuilder::background_color(24,24,27)`。
@@ -21,13 +21,23 @@
   - 改完功能**一定要重編再驗**（`npx tauri build --no-bundle`）；exe 被自己開著就編不動，換 `CARGO_TARGET_DIR` 編到旁邊。其餘坑在 `docs/PITFALLS.md`「驗收環境」。
 - 多工作區並行（六期＋第 7 輪補強）已在 `main`；同時最多 6 顆會話，上限前端先擋。
 - 能力中心、對話多媒體、權限四段（`DEFAULT_TIER = "unrestricted"`）都已完成。決策在 `docs/adr/`，規格在 `docs/plan-*.md`。
-- 驗證現況：`cargo test` 86 passed（**0 warning**）、`npm run check` 0 error／0 warning、`npm run build` 綠；`release-probe` 的 `smoke`／`ui`／`geometry`／`switch` 全綠；CDP 合成手勢驗過「往右 20% 不換、30% 換」、「往左 80% 不換、70% 換」、「垂直 28px 後 125ms 內視窗建好」、「`window_at` 命令已不存在」。手感已人工驗過。
+- 驗證現況：`cargo test` **89 passed**（**0 warning**）、`npm test`（vitest）23 passed、`npm run check` 0 error／0 warning、`npm run build` 綠；`release-probe` 的 `smoke`／`ui`／`geometry`／`switch` 全綠；CDP 合成手勢驗過「往右 20% 不換、30% 換」、「往左 80% 不換、70% 換」、「垂直 28px 後 125ms 內視窗建好」、「`window_at` 命令已不存在」。手感已人工驗過。
+- **三項收尾（12/12）**：
+  - 前端單元測試接入 vitest 5（`npm test`）：純邏輯集中在 `src/lib/tabOrder.ts`（排序門檻／插槽／標題編號），`SessionTabs.svelte` 與 `sessions.moveTab`／`insertVisibleAt` 都改呼叫它，23 條測試顧著。
+  - 供應商清單每列可「測連線」（`testProvider` 傳空金鑰＝後端撈已存的），失敗就地變「重試」、綠字顯示 `/models` 數量。
+  - 獨立視窗多一顆「關閉」（二次確認 3 秒）→ `close_detached_session`：先 registry 移除、再殺進程、destroy 視窗、`dock://closed` 叫主視窗收分頁。OS 的 X 仍等於 dock。
+  - 執行期工具快照補 `description`（gate 寫、`RuntimeTool` 帶進工具頁），`ctx_*` 不再是空說明。
+  - **實機還沒點過**：供應商「測連線」按鈕、獨立視窗「關閉」（要開 dev 帶 `--remote-debugging-port` 才算驗收）。
+- **規則面板（agentrule）上線，實機驗過**：左欄底部 `[規則]` → 設定中心第六頁。
+  - 後端 `src-tauri/src/agentrule.rs`：`read_agent_rule`／`set_agent_rule_enabled`／`add_agent_rule`／`remove_agent_rule`，直接讀寫 `~/.pi/agent/agentrule-state.json`（保留不認識的欄位，只動 `enabled`／`candidates`），只認 agent 目錄**直下**的 `.md`。
+  - 前端 `agentRule.svelte.ts`／`RulesTab.svelte`／`RulePickerDialog.svelte`：清單勾選／移除、新增規則（dialog 預設停在 agent 目錄）、「替換規則」開關、簡短用法說明。
+  - **RPC 模式的關鍵**：擴展的 TUI overlay 在 `--mode rpc` 不存在（`ctx.mode !== "tui"`），所以問答搬到 GUI；選擇用 `rpc_open_session{rulePick}` → Rust 設 `PI_DESKTOP_AGENTRULE_PICK` → 擴展在 `session_start` 讀走並 `recordPick()`。沒有競態（不靠共用 pending 檔）。
+  - 實機證據：選 `sasa.md` 的新會話 jsonl 有 `custom:agentrule.pick`、full prompt 內「莎莎」1 筆「奈奈」0 筆；按「用預設」的新會話沒有 pick entry、「奈奈」1 筆——**注入確實走 `contextFiles` 換檔**。
+  - 改了全域檔 `~/.pi/agent/extensions/agentrule.ts`（只動 `session_start` 的 mode 分支），備份在 `tmp/agentrule.ts.bak`。
 
 ## 下一步
 
-1. **前端單元測試（vitest）**：目前 86 條測試全在 Rust；`moveTab`／`insertVisibleAt`／排序門檻（`SORT_CROSS_RIGHT`／`LEFT`）／分頁標題編號只有 CDP 合成手勢驗過，沒有回歸測試。
-2. **能力中心兩個舊缺口**（`docs/plan-capability-center.md`）：模型供應商的測試連線沒有重試鈕（`Composer` 那邊有）；工具掃描抓不到執行期註冊的工具（`ctx_*`／`web_search`）。
-3. **獨立視窗缺「關閉並收掉進程」入口**：`core:window:allow-close` 已補進 capabilities 但 UI 沒用到；現在只能「合併回主視窗」或按 OS 的 X（X 等同 dock，不殺進程）。
+- 沒有排定的；其餘等風派。
 - 已取消：多螢幕／混 DPI 驗證（只風自己用，環境固定，不做）。
 
 ## 踩坑
@@ -36,6 +46,6 @@
 
 ## 索引
 
-- 決策：`docs/adr/`；規格：`docs/plan-capability-center.md`／`plan-media-dragdrop.md`／`plan-multi-workspace.md`／**`plan-detached-windows.md`**。
+- 決策：`docs/adr/`；規格：`docs/plan-capability-center.md`／`plan-media-dragdrop.md`／`plan-multi-workspace.md`／**`plan-detached-windows.md`**；`docs/agentrule.md`（規則擴展的原理與限制）。
 - 驗收腳本：`scripts/check-models.mjs [level]`、`scripts/check-gate.mjs readonly|confirm|full "<prompt>"`；探針清單：`scripts/README.md`。暫存、截圖、log 一律丟 `tmp/`。
 - 實機驗證走 CDP：dev 用 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222 npx tauri dev`，**release exe 同樣吃這個環境變數**；`node scripts/cdp.mjs '<js>'`。dev 版看 `window.__pi`，release 版沒有（tree-shake），改直呼 `__TAURI_INTERNALS__.invoke`。

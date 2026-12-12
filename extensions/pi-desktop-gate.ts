@@ -145,6 +145,9 @@ export default function (pi: ExtensionAPI) {
         name: tool.name,
         exposure: tool.exposure ?? "direct",
         source: tool.sourceInfo?.id ?? tool.sourceInfo?.kind ?? null,
+        // GUI 工具頁的「執行期」區塊拿它顯示說明：`ctx_*` 這種靜態掃不到的
+        // 只有這裡能拿到人話（沒有的話也不影響功能）
+        description: tool.description ?? null,
       }));
       const payload = {
         writtenAt: new Date().toISOString(),
