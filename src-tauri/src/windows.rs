@@ -409,7 +409,11 @@ pub async fn detach_session(
             let _ = window.set_focus();
             match window.start_dragging() {
                 Ok(()) => crate::logln!("[windows] start_dragging {drag_label}"),
-                Err(error) => crate::logln!("[windows] start_dragging failed {drag_label}: {error}"),
+                Err(error) => {
+                    // `logln!` 在 release 是 no-op，不這樣寫 `error` 會被當成未使用
+                    let _ = &error;
+                    crate::logln!("[windows] start_dragging failed {drag_label}: {error}")
+                }
             }
         });
     }
@@ -822,6 +826,8 @@ pub fn spawn_dock_watcher(app: AppHandle) {
                         },
                     );
                     if let Err(error) = dock_internal(&app, &session_id, "drop") {
+                        // 同上：release 下 `logln!` 不展開
+                        let _ = &error;
                         crate::logln!("[windows] dock on release failed {session_id}: {error}");
                     } else {
                         crate::logln!("[windows] dock on release {session_id}");

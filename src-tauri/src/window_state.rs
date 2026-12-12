@@ -295,17 +295,6 @@ pub fn remember_detached(app: &AppHandle, geometry: DetachedGeometry) {
     }
 }
 
-/// 忘掉一顆會話的位置（目前沒地方呼叫：關分頁時刻意保留，讓同一顆 sessionFile
-/// 之後重開還能擺回原位；真的需要清就從這裡叫）。
-pub fn forget_detached(app: &AppHandle, session_id: &str) {
-    let mut list = load_detached(app);
-    let before = list.len();
-    list.retain(|entry| entry.session_id != session_id);
-    if list.len() != before {
-        let _ = save_detached(app, &list);
-    }
-}
-
 /// 讀獨立視窗的現況。最大化時不記（位置没意義、尺寸會是整個螢幕）。
 fn capture_detached(window: &WebviewWindow, session_id: &str) -> Option<DetachedGeometry> {
     if window.is_maximized().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
