@@ -392,7 +392,7 @@
     {/if}
     {#each tabs as store, index (store.key)}
       <div
-        class="group flex max-w-[16rem] shrink-0 items-center gap-1 rounded-md border px-1.5 py-0.5 text-xs transition-colors {store.key ===
+        class="group relative flex max-w-[16rem] shrink-0 items-center gap-1 rounded-md border px-1.5 py-0.5 text-xs transition-colors {store.key ===
         sessions.activeId
           ? 'border-border bg-accent text-foreground'
           : 'border-transparent text-muted-foreground hover:bg-accent/50'} {dropIndex === index ||
@@ -401,10 +401,17 @@
           : ''} {drag?.started && drag.key === store.key ? 'opacity-40' : ''}"
         role="presentation"
         data-tab-index={index}
+        data-dock-flash={sessions.justDockedKey === store.key ? "" : undefined}
         oncontextmenu={(event) => openMenu(event, store)}
         onauxclick={(event) => onAuxClick(event, store)}
         onpointerdown={(event) => onPointerDown(event, store, index)}
       >
+        <span
+          aria-hidden="true"
+          class="pointer-events-none absolute inset-0 -z-10 rounded-md {sessions.justDockedKey === store.key
+            ? 'animate-in fade-in zoom-in-95 bg-emerald-400/25 duration-700'
+            : ''}"
+        ></span>
         <button
           type="button"
           role="tab"

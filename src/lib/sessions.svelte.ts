@@ -43,6 +43,8 @@ class SessionsStore {
   /** 分頁順序（拖曳排序就是在動這個） */
   order = $state<string[]>([]);
   activeId = $state<string | null>(null);
+  /** 剛從獨立視窗回來的分頁（UI 閃一下，讓人知道它回來了） */
+  justDockedKey = $state<string | null>(null);
   /** 現在住在獨立視窗的會話（不在分頁列上，改畫成 ghost 分頁） */
   detachedIds = $state<string[]>([]);
   /**
@@ -574,6 +576,11 @@ class SessionsStore {
     if (!store) return;
     this.activeId = store.key;
     store.unread = false;
+    // 分頁回來時閃一下（`SessionTabs` 看這個 key 上動畫）
+    this.justDockedKey = store.key;
+    globalThis.setTimeout(() => {
+      if (this.justDockedKey === store.key) this.justDockedKey = null;
+    }, 900);
     try {
       if (store.running) await store.resync();
       else if (!(await store.attachRunning())) await this.#wake(store);
