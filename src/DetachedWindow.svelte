@@ -24,11 +24,13 @@
   import { shellSessionId } from "$lib/windowShell.js";
   import {
     DOCK_PREVIEW_EVENT,
+    HANDOFF_PREVIEW_EVENT,
     detachSession,
     dockSession,
     focusDetached as focusDetachedWindow,
     listDetached,
     type DockPreviewPayload,
+    type HandoffPreviewPayload,
   } from "$lib/windows.js";
 
   /** 接管結果：null＝還在接、true＝接到了、false＝那顆進程已經沒了 */
@@ -36,6 +38,8 @@
   let docking = $state(false);
   /** 拖到主視窗分頁列旁邊了（Rust 算好熱區才通知） */
   let dropReady = $state(false);
+  /** 主視窗有人拖著別的分頁壓在這個視窗上（放開就換過來） */
+  let handoffReady = $state(false);
   /** 主視窗廣播過來的分頁清單（標題用） */
   let summaries = $state<TabSummary[]>([]);
   /** 切換器：池裡活著的會話／現在各自住在哪裡 */
@@ -60,6 +64,12 @@
     // 停手 250ms 後 Rust 會自己合併；這條只是告訴使用者「現在放開就會合併」
     void listen<DockPreviewPayload>(DOCK_PREVIEW_EVENT, (event) => {
       if (event.payload?.sessionId === shellSessionId) dropReady = Boolean(event.payload?.inside);
+    });
+    // 主視窗拖著別的分頁壓過來：亮框，等對方放開就換（後端 `hand_off_to`）
+    void listen<HandoffPreviewPayload>(HANDOFF_PREVIEW_EVENT, (event) => {
+      const payload = event.payload;
+      if (!payload || payload.targetSessionId !== shellSessionId) return;
+      handoffReady = Boolean(payload.inside);
     });
     // 主視窗的分頁清單（切換器要有標題才看得懂誰是誰）
     void onTabsChanged((tabs) => {
@@ -146,7 +156,21 @@
   }
 </script>
 
-<div class="flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground">
+<div
+  class="relative flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground"
+>
+  <!-- 主視窗拖著別的分頁壓過來：整片綠框提示「放開就換成這顆」 -->
+  {#if handoffReady}
+    <div
+      class="pointer-events-none absolute inset-0 z-50 flex items-start justify-center border-4 border-emerald-400/90 bg-emerald-400/10 shadow-[inset_0_0_24px_rgba(52,211,153,0.45)]"
+    >
+      <span
+        class="mt-12 rounded bg-emerald-400/30 px-3 py-1 text-xs font-medium text-emerald-800 dark:text-emerald-100"
+      >
+        放開就把這顆換過來
+      </span>
+    </div>
+  {/if}
   <header
     class="flex h-9 shrink-0 items-center gap-2 border-b border-border bg-sidebar px-2 text-xs {dropReady
       ? 'border-b-emerald-400 bg-emerald-400/10'

@@ -89,6 +89,7 @@
 - **重啟還原的兩張清單不要混在一起**：`detachedIds` 是後端廣播的「現在真的有視窗」，會被整份覆寫；「上次在哪、這次還沒醒」要用另一個 `parkedIds` 自己存。混著用的症狀是畫面重整一次，獨立視窗入口就全消失了（`showsTabStrip` 跟著變 false，連拖回合併的熱區都關掉）。
 - **`hand_off_to` 的視窗 label 不要跟著換**：label 是視窗的身分（`DockTracker`、`windows://changed`、`focus_detached` 全靠它），換會話只改 registry 的鍵，label 維持原樣；否則 tracker 認不出那顆視窗，停靠與焦點全會壞。
 - **`window_at` 要自己讀視窗幾何，不要問 `DockTracker`**：tracker 只在 `Moved`／`Resized` 後才會更新，剛建好或剛 `navigate` 的視窗還沒被寫進去。這個判斷錯了就是使用者拖半天然後落空。
+- **拖曳預覽用 `emit` 廣播、靠 `targetSessionId` 自己認領**：Tauri 的 emit 是「全 webview 廣播」，沒法只送給一顆。payload 裡必須帶「這是要給誰」（`targetSessionId`），目標視窗比對不符就忽略，否則每顆獨立視窗都會亮框。在 CDP 驗這條不用真滑鼠：`__TAURI_INTERNALS__.invoke("plugin:event|emit", {event, payload})` 就能驅動。
 
 ## 驗收環境
 

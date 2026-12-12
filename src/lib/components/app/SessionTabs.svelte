@@ -16,7 +16,7 @@
   import ArrowDownToLine from "@lucide/svelte/icons/arrow-down-to-line";
   import Minimize2 from "@lucide/svelte/icons/minimize-2";
   import X from "@lucide/svelte/icons/x";
-  import { listen } from "@tauri-apps/api/event";
+  import { emit, listen } from "@tauri-apps/api/event";
   import { tick } from "svelte";
 
   import StatusDot from "$lib/components/app/StatusDot.svelte";
@@ -28,12 +28,14 @@
   import { isDetachedShell as isDetached } from "$lib/windowShell.js";
   import {
     DOCK_PREVIEW_EVENT,
+    HANDOFF_PREVIEW_EVENT,
     dockSession,
     focusDetached,
     setTabStripRect,
     windowAt,
     type DetachedInfo,
     type DockPreviewPayload,
+    type HandoffPreviewPayload,
   } from "$lib/windows.js";
 
   /** 離開分頁列多遠就「立刻」開新視窗（Chrome 手感：越線即生，不等放開） */
@@ -47,6 +49,10 @@
 
   let menu = $state<{ key: string; x: number; y: number; kind: "tab" | "ghost" } | null>(null);
   let strip = $state<HTMLDivElement | null>(null);
+  /** 拖曳中游標壓在哪顆獨立視窗上（命中就在那顆亮框，放開換過去） */
+  let hoverTarget = $state<string | null>(null);
+  let probingHover = false;
+  let lastProbeAt = 0;
 
   type DragState = {
     key: string;
@@ -242,8 +248,63 @@
     // 兩個條件任一個成立就亮：離開分頁列超過 28px，或游標已經甩出視窗外
     detachIntent = far > DETACH_THRESHOLD || outsideViewport(event);
     dropIndex = detachIntent ? null : insertionAt(event.clientX);
-    // 越線即外移：先問「這點是不是壓在別的獨立視窗上」——是就換過去，不是才開新視窗
-    if (detachIntent) void resolveDrop(state, event);
+    // 拖曳中持續低頻問「這點有沒有別的獨立視窗」：命中就先亮框，放開才換
+    if (state.started) probeHover(state, event);
+    // 越線：游標壓在別人身上時先不要開新視窗（等放開去換），否則照舊即時外移
+    if (detachIntent && !hoverTarget) void resolveDrop(state, event);
+  }
+
+  /**
+   * 拖曳途中低頻問後端「這個螢幕座標有沒有獨立視窗」，命中就請對方亮框。
+   *
+   * 120ms 節流：`windowAt` 是 invoke，每 frame 問一次太貴；拖曳手勢只求「接近了要亮」，
+   * 真正的落點仍由 `pointerup` 那刻再確認一次。
+   */
+  function probeHover(state: DragState, event: PointerEvent): void {
+    const now = performance.now();
+    if (probingHover || now - lastProbeAt < 120) return;
+    probingHover = true;
+    lastProbeAt = now;
+    void windowAt(event.screenX, event.screenY)
+      .then((hit) => {
+        const next = hit && hit.sessionId !== state.key ? hit.sessionId : null;
+        if (next === hoverTarget) return;
+        if (hoverTarget) publishHandoffPreview(hoverTarget, null);
+        hoverTarget = next;
+        if (next) publishHandoffPreview(next, state.key);
+      })
+      .catch(() => {
+        /* 查不到就當沒命中，不影響外移那條路 */
+      })
+      .finally(() => {
+        probingHover = false;
+      });
+  }
+
+  /** 告訴目標視窗「有人拖著分頁壓在你身上了 / 離開了」 */
+  function publishHandoffPreview(targetSession: string | null, dragged: string | null): void {
+    const payload: HandoffPreviewPayload = {
+      sessionId: dragged ?? "",
+      targetSessionId: targetSession ?? "",
+      inside: Boolean(targetSession && dragged),
+    };
+    void emit(HANDOFF_PREVIEW_EVENT, payload).catch(() => {});
+  }
+
+  /** 收掉拖曳時的亮框（放開、取消、換完都要叫，不要留下殘影） */
+  function clearHover(): void {
+    if (hoverTarget) publishHandoffPreview(hoverTarget, null);
+    hoverTarget = null;
+  }
+
+  /** 放開那一刻再確認一次落點（節流版本可能已經過時） */
+  async function confirmHover(event: PointerEvent): Promise<string | null> {
+    try {
+      const hit = await windowAt(event.screenX, event.screenY);
+      return hit?.sessionId ?? null;
+    } catch {
+      return hoverTarget;
+    }
   }
 
   /**
@@ -263,26 +324,36 @@
     } catch {
       target = null;
     }
+    state.probing = false;
     if (target && target.sessionId !== state.key) {
-      await swapIntoWindow(state, event, target.sessionId);
+      // 命中：先亮框，等使用者放開才真的換（不要一碰就抽走）
+      if (target.sessionId !== hoverTarget) {
+        if (hoverTarget) publishHandoffPreview(hoverTarget, null);
+        hoverTarget = target.sessionId;
+        publishHandoffPreview(target.sessionId, state.key);
+      }
       return;
     }
-    state.probing = false;
     await handOff(state, event);
   }
 
-  /** 拖到別人身上放開：兩邊互換（它過來、原本那顆回主視窗） */
+  /**
+   * 拖到別人身上放開：兩邊互換（它過來、原本那顆回主視窗）。
+   *
+   * 只在 `pointerup` 呼叫（拖曳中就換掉太突然，使用者看不到亮框）。
+   */
   async function swapIntoWindow(
     state: DragState,
-    event: PointerEvent,
+    event: PointerEvent | null,
     targetSession: string,
   ): Promise<void> {
     if (state.handedOff) return;
     state.handedOff = true;
     dropIndex = null;
-    releaseCapture(event, state.pointerId);
+    if (event) releaseCapture(event, state.pointerId);
     drag = null;
     detachIntent = false;
+    clearHover();
     const ok = await sessions.handOffToWindow(state.key, targetSession);
     if (!ok) toasts.show("換不過去，回主視窗再拖一次", "error");
   }
@@ -298,6 +369,7 @@
     if (state.handedOff) return;
     state.handedOff = true;
     dropIndex = null;
+    clearHover();
     releaseCapture(event, state.pointerId);
     const ok = await sessions.detachToWindow(state.key, { x: event.screenX, y: event.screenY }, { follow: true });
     drag = null;
@@ -312,9 +384,11 @@
     const target = dropIndex;
     const started = state.started;
     const handedOff = state.handedOff;
+    const hovered = hoverTarget;
     drag = null;
     detachIntent = false;
     dropIndex = null;
+    clearHover();
     releaseCapture(event, state.pointerId);
     // 已經越線外移：視窗是作業系統在拖，放手不干我們的事
     if (handedOff) return;
@@ -323,8 +397,16 @@
       sessions.activate(state.key);
       return;
     }
+    // 拖到別的獨立視窗上：放開才換（亮框在同一顆視窗裡，使用者看得到）
+    if (hovered || intent) {
+      const landing = hovered ?? (await confirmHover(event));
+      if (landing && landing !== state.key) {
+        await swapIntoWindow(state, null, landing);
+        return;
+      }
+    }
     if (intent) {
-      // 沒被 `handOff` 接手（例如剛好 detach 失敗）：放開時再試一次
+      // 沒被 `handOff` 接手（例如剛好 detach 失敗，或正在開新視窗）：放開時再試一次
       await sessions.detachToWindow(state.key, { x: event.screenX, y: event.screenY }, { follow: true });
       return;
     }
@@ -351,6 +433,7 @@
     drag = null;
     detachIntent = false;
     dropIndex = null;
+    clearHover();
   }
 </script>
 

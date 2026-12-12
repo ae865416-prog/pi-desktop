@@ -14,6 +14,7 @@
 //   node scripts/release-probe.mjs geometry       幾何記憶：先塞一筆位置，外移時要擺回那筆
 //   node scripts/release-probe.mjs switch         獨立視窗的「切換會話」能不能把別颗換進來
 //   node scripts/release-probe.mjs handoff        拖到別人身上：window_at 命中判定 ＋ hand_off_to 原地換內容
+//   node scripts/release-probe.mjs preview        拖到別人身上時的綠框（emit → 目標視窗亮／熄、不該亮的不要亮）
 //   node scripts/release-probe.mjs dockall        把所有獨立視窗收回（清場）
 //
 // 拖曳手感、游標跟視窗、綠框這種要真滑鼠的，這支不驗 —— 留給人自己拖。
@@ -379,6 +380,64 @@ async function cmdHandoff() {
   if (!pass) process.exitCode = 1;
 }
 
+// ── 拖曳預覽亮框：emit `handoff://preview`，目標視窗（且只有自己）該亮該熄
+async function cmdPreview() {
+  const s = await session();
+  const hostKey = `prev-host-${Date.now()}`;
+  const dragKey = `prev-drag-${Date.now()}`;
+  const banner = "放開就把這顆換過來";
+  let pass = true;
+  const check = (label, ok) => {
+    STEP(label, ok ? "PASS" : "FAIL");
+    if (!ok) pass = false;
+  };
+  const emitPreview = (targetSessionId, inside) =>
+    s
+      .invoke("plugin:event|emit", {
+        event: "handoff://preview",
+        payload: { sessionId: dragKey, targetSessionId, inside },
+      })
+      .catch(() => {});
+
+  await s.invoke("rpc_open_session", { sessionId: hostKey, cwd: CWD, tier: "readonly" });
+  await s.invoke("rpc_open_session", { sessionId: dragKey, cwd: CWD, tier: "readonly" });
+
+  try {
+    await s.invoke("detach_session", { sessionId: hostKey });
+    await new Promise((r) => setTimeout(r, 3500));
+    const det = (await listTargets()).find((t) => t.url.includes(`sessionId=${hostKey}`));
+    check("target_window_open", Boolean(det));
+    if (!det) return;
+
+    const d = await connect(det.webSocketDebuggerUrl);
+    await new Promise((r) => setTimeout(r, 800));
+    const has = () => d.evaluate(`document.body.innerText.includes(${JSON.stringify(banner)})`);
+    check("preview_hidden_initially", (await has()) === false);
+
+    await emitPreview(hostKey, true);
+    await new Promise((r) => setTimeout(r, 700));
+    check("preview_shown", (await has()) === true);
+
+    await emitPreview(hostKey, false);
+    await new Promise((r) => setTimeout(r, 700));
+    check("preview_cleared", (await has()) === false);
+
+    // 目標不是它就不該亮（廣播是給所有 webview 的）
+    await emitPreview("someone-else", true);
+    await new Promise((r) => setTimeout(r, 600));
+    check("preview_ignores_other_target", (await has()) === false);
+
+    d.ws.close();
+  } finally {
+    await s.invoke("dock_session", { sessionId: hostKey }).catch(() => {});
+    await new Promise((r) => setTimeout(r, 1200));
+    await s.invoke("rpc_close_session", { sessionId: hostKey }).catch(() => {});
+    await s.invoke("rpc_close_session", { sessionId: dragKey }).catch(() => {});
+    s.ws.close();
+  }
+  if (!pass) process.exitCode = 1;
+}
+
 async function cmdDockAll() {
   const s = await session();
   const list = await s.invoke("list_detached");
@@ -404,6 +463,7 @@ const table = {
   geometry: cmdGeometry,
   switch: cmdSwitch,
   handoff: cmdHandoff,
+  preview: cmdPreview,
   dockall: cmdDockAll,
 };
 const fn = table[cmd];

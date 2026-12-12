@@ -12,17 +12,17 @@
   - **重啟還原**：`settings.openTabs[].detached` ＋ `sessions.parkedIds`；開程式 `restoreDetached()` 最多自動擺回 2 颗（位置從 `detached.json` 回來），其餘留 ghost 等點——跟「不要一次 spawn 一堆 pi」的規則一致。
   - **獨立視窗切換會話**：頂部「切換」選單（`src/lib/tabsSync.ts` 廣播分頁清單＋`rpc_pool_status`）。選到主視窗那顆＝先 detach 它、再 `dock_session` 自己（進程都不重開）；選到別的獨立視窗＝把那顆叫到前景。
   - **拖到別人身上換會話**：主視窗拖分頁越線時先問 `window_at(x, y)`，命中某顆獨立視窗就走 `hand_off_to`（同一個視窗 `navigate` 換內容、label 不變），空白處才開新視窗。原本住在裡面的那顆自動回主視窗分頁。
+  - **拖曳預覽**：拖曳中 120ms 節流問 `window_at`，命中就 `emit handoff://preview`，目標視窗整片綠框「放開就把這顆換過來」；放開才換（`pointerup` 再確認一次落點）。
 - **正式版 exe 已驗過**（`scripts/release-probe.mjs` 的 `smoke`／`ui`／`geometry`／`switch` 全綠）：pid 全程不變、detached 視窗能生能收能 render、幾何能還原尺寸、切換會話不重開進程。拖曳手感人工驗過。
   - 改完功能**一定要重編再驗**（`npx tauri build --no-bundle`）；exe 被自己開著就編不動，換 `CARGO_TARGET_DIR` 編到旁邊。其餘坑在 `docs/PITFALLS.md`「驗收環境」。
 - 多工作區並行（六期＋第 7 輪補強）已在 `main`；同時最多 6 顆會話，上限前端先擋。
 - 能力中心、對話多媒體、權限四段（`DEFAULT_TIER = "unrestricted"`）都已完成。決策在 `docs/adr/`，規格在 `docs/plan-*.md`。
-- 驗證現況：`cargo test` 85 passed、`npm run check` 0 error／0 warning、`npm run build` 綠；`release-probe` 的 `smoke`／`ui`／`geometry`／`switch`／`handoff` 全綠（命令層）。**真拖曳手感（游標旅程、亮框）尚未人工驗**。
+- 驗證現況：`cargo test` 85 passed、`npm run check` 0 error／0 warning、`npm run build` 綠；`release-probe` 的 `smoke`／`ui`／`geometry`／`switch`／`handoff`／`preview` 全綠（命令層＋事件層）。**真拖曳手感（游標旅程、跨視窗拖過去）尚未人工驗**。
 
 ## 下一步
 
-1. **多螢幕／混 DPI 未驗**：只在單螢幕 150%（4K）測過；`fit_inside`、幾何還原的 `is_reachable`、`window_at` 的 `scale` 換算（現在只拿主視窗的 scale）跨螢幕行為要再看。
-2. **拖到別人身上時目標視窗沒有預覽亮框**：現在直接就換了；要做就跟 dock 那邊一樣先 emit 到目標視窗。
-3. 小的收尾：合併回分頁時的分頁高亮動畫、detached 視窗標題已改跟會話跑（要重編才生效）、`start_dragging` 前的 60ms 空窗、獨立視窗的 `core:window:allow-close` 已補（還沒用到）。
+1. **多螢幕／混 DPI 未驗**：只在單螢幕 150%（4K）測過。改解析度只能驗 DPI（scale）那條路，驗不到跨螢幕座標連續性；`window_at` 現在用主視窗的 `scale_factor` 換算，混 DPI 時對非主螢幕會偏。真要驗得接第二顆螢幕或裝虛擬顯示器。
+2. 小的收尾：`hand_off_to` 之後目標視窗的 `DockTracker` 矩形沒重建（只影響拖回合併的候選判定，`Moved` 會自己補上）。
 - 其餘等風派。
 
 ## 踩坑
