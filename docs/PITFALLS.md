@@ -82,3 +82,4 @@
 - **`set_tab_strip_rect` 是「熱區存在」的開關**：它只有分頁列真的畫出來時才會被叫到。所以 `showsTabStrip` 不能只看「本地有 store 的 detached」，要看 `detachedIds` —— 否則 app 重開後只剩獨立視窗時分頁列消失，拖曳就永遠無法合併回來（實測踩到）。
 - **拖曳的「交給作業系統」寫法**：要 Chrome 那種「越線就生視窗還抓著拖」，就在 `detach_session` 建完視窗後丟一條執行緒 `sleep(90ms)` 再 `window.start_dragging()` —— `start_dragging()` 會進 OS 的 modal move loop，**不能**在命令執行緒直接叫（invoke 會等到放手才回來）。另外新視窗要**先種進 `DockTracker`**（用 `outer_position`／`outer_size`），停靠判定只看那張表，只靠 `Moved` 事件的話剛建好的視窗等於不存在，游標進熱區永遠不亮綠框。
 - **停靠候選條件不要綁「游標壓在標題帶」**：Windows 拖視窗時 `Moved` 會晚到、抓點也常在標題列偏下方，嚴格條件實機幾乎不成立。改成「聚焦 or 300ms 內有 `Moved`」＋「只剩一顆獨立視窗時直接當它」，真正合併仍由 `down→up` 把關，所以 hover 只會亮框不會誤吞。
+- **驗收腳本不要動使用者的滑鼠**：`SetCursorPos`／`mouse_event` 會把游標從人手上搶走（真的被抱怨過）。CDP 的合成 `PointerEvent`／`invoke` 就足以驗 detach／dock 的邏輯；只有「真游標進熱區」那條模擬不了（Rust 讀 `GetCursorPos`），交給 `cargo test --lib windows::` 的 `cursor_in_zone`／`is_dragging_window` ＋人工三秒確認。同理別用腳本叫前景或關視窗。

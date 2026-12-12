@@ -6,6 +6,11 @@
 
 - `cdp.mjs '<js 表達式>' [--reload]` — 對 `9222` 的 page target 跑 `Runtime.evaluate`，結果以 JSON 印出；`--reload` 先重新載入。搭 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222` 開 exe。
   - 截圖：`cdp.mjs` 本身不存圖，要圖就丟 `Page.captureScreenshot` 的表達式自己寫檔；習慣上用 headless chrome 那條（見下）。
+- `detach-probe.mjs <state|prepare|smoke|instant|preview|dockall>` — 分頁獨立視窗（detach／dock）驗收。**全程後台**：只走 CDP `Runtime.evaluate` ＋ `invoke`，不呼叫 `SetCursorPos`／`mouse_event`，不會搶你的滑鼠或焦點。
+  - `state` 看 tabs／ghosts／active／pool／list_detached；`prepare [--tabs N]` 把 N 顆分頁跑起來；`dockall` 清場。
+  - `smoke` 外移→收回並比對 pid（最常用）；`instant` 用合成 pointer 事件驗「越線 28px 還沒放開就外移」；`preview` 只驗綠色停靠框的渲染（emit `dock://preview`）。
+  - 游標真的進熱區那條**後台模擬不了**（Rust 讀真實 `GetCursorPos`）：行為由 `cargo test --lib windows::`（`cursor_in_zone`／`is_dragging_window`）釘住，手感請人工拖三秒。
+- `win-probe.ps1 -Action titles|rects [-Title "Pi desktop"]` — **唯讀**的 win32 視窗探測：列出所有可見視窗（JSON 寫 `tmp/win-titles.json`，UTF-8 無 BOM）或量某個標題完全相等的視窗矩形。刻意沒有「搬視窗／叫前景／送滑鼠／關視窗」：滑鼠與焦點是使用者共用的，而比對標題送 `WM_CLOSE` 會連正在跑的終端機一起關掉（已踩過兩次）。
 
 ## 對 headless chrome（`--remote-debugging-port=9223`，開 `http://localhost:1420/`）
 
