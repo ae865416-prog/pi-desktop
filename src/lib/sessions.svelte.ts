@@ -15,7 +15,7 @@ import { invoke } from "@tauri-apps/api/core";
 
 import { bindActiveSession, bindViewedCheck } from "$lib/active.js";
 import { RpcStore } from "$lib/rpcSession.svelte.js";
-import { publishTabs } from "$lib/tabsSync.js";
+import { onTabsRequest, publishTabs } from "$lib/tabsSync.js";
 import { settings } from "$lib/settings.svelte.js";
 import { toasts } from "$lib/toast.svelte.js";
 import { cleanWorkspacePath } from "$lib/utils.js";
@@ -45,6 +45,13 @@ class SessionsStore {
   activeId = $state<string | null>(null);
   /** 剛從獨立視窗回來的分頁（UI 閃一下，讓人知道它回來了） */
   justDockedKey = $state<string | null>(null);
+  /**
+   * 被拖回合併的分頁要插在「可見分頁」的第幾個位置（Chrome 的缺口佔位）。
+   *
+   * Rust 的 dock watcher 只看游標在不在熱區，不知道 X 座標；X 由前端在收到
+   * `dock://preview` 時自己算好存進來，`attachBack()` 再照這個位置插回去。
+   */
+  pendingDockIndex = $state<number | null>(null);
   /** 現在住在獨立視窗的會話（不在分頁列上，改畫成 ghost 分頁） */
   detachedIds = $state<string[]>([]);
   /**
@@ -74,6 +81,11 @@ class SessionsStore {
     if (isDetachedShell) return;
 
     this.#restore();
+    // 獨立視窗剛開好時會主動要清單（emit 不回放舊事件）
+    void onTabsRequest(() => {
+      this.#lastTabsSignature = "";
+      this.#publishTabs();
+    });
     // 主視窗要知道「哪些會話已經搬到獨立視窗」（別再幫它們渲染記錄、分頁也不能畫）
     onDetachedChange((ids) => {
       this.detachedIds = ids;
@@ -297,6 +309,27 @@ class SessionsStore {
       const next = keys[index++] ?? key;
       return next;
     });
+  }
+
+  /**
+   * 把一顆分頁插到「可見分頁」的第 `slot` 個位置（0＝最前面）。
+   *
+   * 跟 `moveTab` 的差別：這顆可能還在 `detachedIds` 裡（剛廣播回來，排序還沒重算），
+   * 所以目標清單要先排除它自己，不然索引會差一格。
+   */
+  insertVisibleAt(key: string, slot: number): void {
+    const others = this.openSessions
+      .map((store) => store.key)
+      .filter((candidate) => candidate !== key);
+    const clamped = Math.max(0, Math.min(slot, others.length));
+    const from = this.order.indexOf(key);
+    if (from < 0) return;
+    const anchor = others[clamped];
+    // order 是完整清單（含外移中的），先把自己抽掉再找錨點
+    const rest = this.order.filter((candidate) => candidate !== key);
+    const to = anchor ? rest.indexOf(anchor) : rest.length;
+    rest.splice(to < 0 ? rest.length : to, 0, key);
+    this.order = rest;
   }
 
   /**
@@ -574,6 +607,10 @@ class SessionsStore {
   async attachBack(sessionId: string): Promise<void> {
     const store = this.#runtimes.get(sessionId) ?? null;
     if (!store) return;
+    // 先按使用者放開的位置插回去（Chrome：插在缺口，而不是一律塞最右邊）
+    const slot = this.pendingDockIndex;
+    this.pendingDockIndex = null;
+    if (slot !== null) this.insertVisibleAt(store.key, slot);
     this.activeId = store.key;
     store.unread = false;
     // 分頁回來時閃一下（`SessionTabs` 看這個 key 上動畫）

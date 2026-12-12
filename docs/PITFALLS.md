@@ -90,6 +90,11 @@
 - **`hand_off_to` 的視窗 label 不要跟著換**：label 是視窗的身分（`DockTracker`、`windows://changed`、`focus_detached` 全靠它），換會話只改 registry 的鍵，label 維持原樣；否則 tracker 認不出那顆視窗，停靠與焦點全會壞。
 - **`window_at` 要自己讀視窗幾何，不要問 `DockTracker`**：tracker 只在 `Moved`／`Resized` 後才會更新，剛建好或剛 `navigate` 的視窗還沒被寫進去。這個判斷錯了就是使用者拖半天然後落空。
 - **拖曳預覽用 `emit` 廣播、靠 `targetSessionId` 自己認領**：Tauri 的 emit 是「全 webview 廣播」，沒法只送給一顆。payload 裡必須帶「這是要給誰」（`targetSessionId`），目標視窗比對不符就忽略，否則每顆獨立視窗都會亮框。在 CDP 驗這條不用真滑鼠：`__TAURI_INTERNALS__.invoke("plugin:event|emit", {event, payload})` 就能驅動。
+- **`emit` 不會回放舊事件**：獨立視窗是後來才開的，主視窗那份「分頁清單」早就發完了 → 新視窗永遠收不到，標題編號也因此算不出來。要「先問一次」（`tabs://request`），別期待訂閱就拿得到現況。
+- **`animate:flip` 必須是 keyed `{#each}` 的唯一子節點**：編譯器會直接擋 `An element that uses the animate: directive must be the only child of a keyed {#each ...} block`。插槽、徽章那類额外元素要包在一層 wrapper 裡，被拖的那顆給 `duration: 0`（不然跟自己的 `translateX` 打架）。
+- **「越線即彈新視窗」會吃掉「拖到別人身上」**：拉出分頁的 32px 一定比目標視窗近，一彈窗手勢就交給 OS，後面的 `window_at` 永遠不會命中。中間要留 `DETACH_DELAY`（220ms）緩衝，命中就不彈。
+- **WebView2 建視窗會閃白**：`inner_size` 到第一帧之間是一片純白，深色主題下很刺眼。`WebviewWindowBuilder::background_color(Color(24,24,27,255))`（`tauri::window::Color`，tuple 是 r,g,b,a）。
+- **剛拉出的視窗會被自己的熱區吞回去**：視窗是跟游標建的，放開那瞬間游標常還在主視窗頂部。`DOCK_COOLDOWN` 500ms 內讓 `is_dragging_window` 直接 false，不要只看 `last_moved`。
 
 ## 驗收環境
 

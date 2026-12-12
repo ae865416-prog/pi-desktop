@@ -19,7 +19,7 @@
   import { rpc } from "$lib/rpc.svelte.js";
   import { sessions } from "$lib/sessions.svelte.js";
   import { settings } from "$lib/settings.svelte.js";
-  import { onTabsChanged, type TabSummary } from "$lib/tabsSync.js";
+  import { onTabsChanged, requestTabs, type TabSummary } from "$lib/tabsSync.js";
   import { toasts } from "$lib/toast.svelte.js";
   import { shellSessionId } from "$lib/windowShell.js";
   import {
@@ -71,24 +71,15 @@
       if (!payload || payload.targetSessionId !== shellSessionId) return;
       handoffReady = Boolean(payload.inside);
     });
-    // 主視窗的分頁清單（切換器要有標題才看得懂誰是誰）
+    // 主視窗的分頁清單（切換器與標題編號都要它）
     void onTabsChanged((tabs) => {
       summaries = tabs;
     });
+    // emit 不回放舊事件：這個視窗才剛開，主動要一份
+    requestTabs();
   });
 
-  // 視窗標題跟著會話跑（後端建視窗時只知道 sessionId，會話名要等接上才拿到）
-  $effect(() => {
-    if (attached !== true) return;
-    const title = sessions.active?.sessionTitle?.trim();
-    if (!title) return;
-    void getCurrentWindow()
-      .setTitle(`${title} — Pi desktop`)
-      .catch(() => {
-        // 沒有 allow-set-title 的舊版就算了，不影響功能
-      });
-  });
-
+  // 視窗標題跟著會話跑（後端建視窗時只知道 sessionId，標題要等接上才拿到）。
   /** 開面板／切換前對帳：只有真的在跑的會話能被搬過來 */
   async function refreshPool(): Promise<void> {
     const [status, detached] = await Promise.all([
@@ -139,10 +130,62 @@
   }
 
   const workspace = $derived(rpc.workspace ?? "");
-  const title = $derived(workspace.split(/[\\/]/).filter(Boolean).pop() ?? "獨立視窗");
 
+  function clip(text: string, max = 12): string {
+    const flat = text.replace(/\s+/g, " ").trim();
+    return flat.length > max ? `${flat.slice(0, max)}…` : flat;
+  }
+
+  /**
+   * 自己的標題：**跟主視窗分頁用完全相同的取名規則**（會話名 → 工作區資料夾名 → 編號）。
+   *
+   * 編號要照主視窗廣播的順序算（`summaries`），否則兩個「pi desktop」視窗會一模一樣。
+   */
+  const displayTitle = $derived.by(() => {
+    const store = sessions.active;
+    const selfKey = store?.key ?? shellSessionId ?? "";
+    const list = summaries.length
+      ? summaries
+      : [
+          {
+            key: selfKey,
+            title: store?.sessionTitle ?? null,
+            workspace: store?.workspace ?? null,
+            sessionFile: null,
+            detached: true,
+          },
+        ];
+    const base = (item: { title: string | null; workspace: string | null }) => {
+      const title = item.title?.trim();
+      if (title) return clip(title);
+      const folder = item.workspace?.split(/[\\/]/).filter(Boolean).pop();
+      return clip(folder ?? "新會話");
+    };
+    const seen = new Map<string, number>();
+    for (const item of list) {
+      const name = base(item);
+      const count = (seen.get(name) ?? 0) + 1;
+      seen.set(name, count);
+      if (item.key === selfKey) return count > 1 ? `${name} #${count}` : name;
+    }
+    return base(list[0]) || shellSessionId || "獨立視窗";
+  });
+
+  /** header 顯示的名字（跟視窗標題一致） */
+  const headerTitle = $derived(displayTitle);
+
+  // 視窗標題（含 Alt-Tab）與主視窗分頁用同一套規則：會話名 → 工作區資料夾名 → sessionId。
+  // 不要前綴「Pi desktop —」，不然分不出哪個是哪個。
   $effect(() => {
-    if (shellSessionId) document.title = `Pi desktop — ${title}`;
+    if (!shellSessionId || attached !== true) return;
+    const title = displayTitle;
+    if (!title) return;
+    document.title = title;
+    void getCurrentWindow()
+      .setTitle(title)
+      .catch(() => {
+        // 沒有 allow-set-title 的舊版就算了，不影響功能
+      });
   });
 
   async function dock() {
@@ -159,17 +202,12 @@
 <div
   class="relative flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground"
 >
-  <!-- 主視窗拖著別的分頁壓過來：整片綠框提示「放開就換成這顆」 -->
+  <!-- 主視窗拖著別的分頁壓過來：只在頂部亮一條細線（Chrome 式 drop indicator，不出現文字框） -->
   {#if handoffReady}
     <div
-      class="pointer-events-none absolute inset-0 z-50 flex items-start justify-center border-4 border-emerald-400/90 bg-emerald-400/10 shadow-[inset_0_0_24px_rgba(52,211,153,0.45)]"
-    >
-      <span
-        class="mt-12 rounded bg-emerald-400/30 px-3 py-1 text-xs font-medium text-emerald-800 dark:text-emerald-100"
-      >
-        放開就把這顆換過來
-      </span>
-    </div>
+      class="pointer-events-none absolute inset-x-0 top-0 z-50 h-[3px] bg-emerald-400 shadow-[0_0_12px_rgba(52,211,153,0.9)]"
+      data-handoff-indicator
+    ></div>
   {/if}
   <header
     class="flex h-9 shrink-0 items-center gap-2 border-b border-border bg-sidebar px-2 text-xs {dropReady
@@ -180,7 +218,7 @@
       class="size-2 shrink-0 rounded-full {rpc.running ? 'bg-emerald-500' : 'bg-muted-foreground/40'}"
       title={rpc.running ? "pi 在跑" : "pi 已結束"}
     ></span>
-    <span class="truncate font-medium">{title}</span>
+    <span class="truncate font-medium">{headerTitle}</span>
     <span class="truncate text-muted-foreground">{workspace}</span>
     <span class="ml-auto flex items-center gap-2">
       {#if attached === false}

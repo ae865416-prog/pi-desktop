@@ -13,10 +13,10 @@
    */
   import AppWindow from "@lucide/svelte/icons/app-window";
   import ArrowUpRight from "@lucide/svelte/icons/arrow-up-right";
-  import ArrowDownToLine from "@lucide/svelte/icons/arrow-down-to-line";
   import Minimize2 from "@lucide/svelte/icons/minimize-2";
   import X from "@lucide/svelte/icons/x";
   import { emit, listen } from "@tauri-apps/api/event";
+  import { flip } from "svelte/animate";
   import { tick } from "svelte";
 
   import StatusDot from "$lib/components/app/StatusDot.svelte";
@@ -33,15 +33,23 @@
     focusDetached,
     setTabStripRect,
     windowAt,
-    type DetachedInfo,
     type DockPreviewPayload,
     type HandoffPreviewPayload,
   } from "$lib/windows.js";
 
-  /** 離開分頁列多遠就「立刻」開新視窗（Chrome 手感：越線即生，不等放開） */
-  const DETACH_THRESHOLD = 28;
+  /** 垂直離開分頁列多遠才算「拉出去」（Chrome：水平左右只是排序） */
+  const DETACH_THRESHOLD = 32;
   /** 移動超過這個距離才進入拖曳（低於 15px 都還算「點一下」，不然手抖就變拖曳） */
   const DRAG_THRESHOLD = 15;
+  /** 拉回合併時，缺口佔位大概一個分頁寬 */
+  const DOCK_SLOT_WIDTH = 108;
+  /**
+   * 越線到真的彈出新視窗之間的緩衝（ms）。
+   *
+   * 不能「一越線就彈」：使用者從分頁列拖向別的獨立視窗時，一定會先經過 32px 邊界，
+   * 彈了就把手勢交給 OS，後面的「拖到別人身上」永遠命中不到。這段緩衝讓 hover 偵測先跑。
+   */
+  const DETACH_DELAY = 220;
 
   const tabs = $derived(sessions.openSessions);
   /** ghost 分頁：key 一定要用「現在在獨立視窗」那組，本地沒有 store 的（app 重開）也要畫得出來 */
@@ -49,10 +57,13 @@
 
   let menu = $state<{ key: string; x: number; y: number; kind: "tab" | "ghost" } | null>(null);
   let strip = $state<HTMLDivElement | null>(null);
-  /** 拖曳中游標壓在哪顆獨立視窗上（命中就在那顆亮框，放開換過去） */
+  /** 拖曳中游標壓在哪顆獨立視窗上（命中就把那顆視窗頂部亮細線，放開換過去） */
   let hoverTarget = $state<string | null>(null);
   let probingHover = false;
+  let detachTimer: ReturnType<typeof setTimeout> | null = null;
   let lastProbeAt = 0;
+  /** 獨立視窗拉回來時，缺口要留在第幾個分頁前（Chrome 式插槽） */
+  let dockSlotIndex = $state<number | null>(null);
 
   type DragState = {
     key: string;
@@ -61,20 +72,21 @@
     startY: number;
     pointerX: number;
     pointerY: number;
+    /** 被拖的分頁要水平位移多少才會對到游標（分頁列內排序用） */
+    dx: number;
     started: boolean;
     pointerId: number;
     /** 已經越線外移（拖曳交給作業系統），後續 pointer 事件全部丟掉 */
     handedOff: boolean;
     /** 越線後正在問後端「這點有沒有別的獨立視窗」，問的過程中不要再問一次 */
     probing: boolean;
+    /** 最後一次 pointermove 的螢幕座標（延遲開窗時用） */
+    screenX: number;
+    screenY: number;
   };
   let drag = $state<DragState | null>(null);
   /** 已經拖到「放手就開新視窗」的距離外 */
   let detachIntent = $state(false);
-  /** 放手會插進第幾個位置（只有排序模式有值） */
-  let dropIndex = $state<number | null>(null);
-  /** 拖曳中的獨立視窗現在放開會合併（Rust 算的熱區命中） */
-  let dockPreview = $state(false);
 
   /**
    * 把分頁列的螢幕位置回報給 Rust（拖曳合併的熱區）。
@@ -105,7 +117,20 @@
     const off = listen<DockPreviewPayload>(DOCK_PREVIEW_EVENT, (event) => {
       const payload = event.payload;
       if (!payload) return;
-      dockPreview = Boolean(payload.inside) && sessions.detachedIds.includes(payload.sessionId);
+      const scale = payload.scale || 1;
+      const hasCursor = Number.isFinite(payload.cursorX) && payload.cursorX >= 0;
+      const viewportX = payload.cursorX / scale - window.screenX;
+      if (!payload.inside || !sessions.detachedIds.includes(payload.sessionId)) {
+        dockSlotIndex = null;
+        // 放開那一刻 Rust 也會送 inside:false，但帶著最終游標位置：用它定案插入點
+        if (payload.sessionId && hasCursor) {
+          sessions.pendingDockIndex = insertionAt(viewportX) ?? tabs.length;
+        }
+        return;
+      }
+      const index = insertionAt(viewportX) ?? tabs.length;
+      dockSlotIndex = index;
+      sessions.pendingDockIndex = index;
     });
     return () => void off.then((unlisten) => unlisten());
   });
@@ -117,14 +142,15 @@
   }
 
   /**
-   * 分頁標題＝會話標題前幾個字（比工作區名直觀）；還沒對話的新會話用「新會話」，
-   * 撞名（例如兩個都還沒開始聊）才補 #2 #3。
+   * 分頁標題＝會話標題前幾個字；還沒取名就用工作區資料夾名（跟獨立視窗標題一致），
+   * 撞名（例如同工作區兩顆新會話）才補 #2 #3。
    */
   const labels = $derived.by(() => {
     const base = new Map<string, string>();
     for (const store of tabs) {
       const title = store.sessionTitle?.trim();
-      base.set(store.key, title ? clip(title) : "新會話");
+      const folder = store.workspace?.split(/[\\/]/).filter(Boolean).pop();
+      base.set(store.key, title ? clip(title) : clip(folder ?? "新會話"));
     }
     const seen = new Map<string, number>();
     const out = new Map<string, string>();
@@ -204,12 +230,16 @@
       startY: event.clientY,
       pointerX: event.clientX,
       pointerY: event.clientY,
+      dx: 0,
+      screenX: event.screenX,
+      screenY: event.screenY,
       started: false,
       handedOff: false,
       probing: false,
     };
     detachIntent = false;
-    dropIndex = null;
+
+    cancelDetachTimer();
   }
 
   /** 游標是不是已經跑到 webview 外面（拖曳中仍會收到事件，只是座標會超出視口） */
@@ -227,31 +257,93 @@
     if (!state || state.handedOff) return;
     state.pointerX = event.clientX;
     state.pointerY = event.clientY;
+    const dx = Math.abs(event.clientX - state.startX);
+    const dy = Math.abs(event.clientY - state.startY);
     if (!state.started) {
-      if (
-        Math.abs(event.clientX - state.startX) < DRAG_THRESHOLD &&
-        Math.abs(event.clientY - state.startY) < DRAG_THRESHOLD
-      ) {
-        return;
-      }
+      if (dx < DRAG_THRESHOLD && dy < DRAG_THRESHOLD) return;
       state.started = true;
     }
-    const rect = strip?.getBoundingClientRect();
-    const far = rect
-      ? Math.max(
-          rect.left - event.clientX,
-          event.clientX - rect.right,
-          rect.top - event.clientY,
-          event.clientY - rect.bottom,
-        )
-      : 0;
-    // 兩個條件任一個成立就亮：離開分頁列超過 28px，或游標已經甩出視窗外
-    detachIntent = far > DETACH_THRESHOLD || outsideViewport(event);
-    dropIndex = detachIntent ? null : insertionAt(event.clientX);
-    // 拖曳中持續低頻問「這點有沒有別的獨立視窗」：命中就先亮框，放開才換
-    if (state.started) probeHover(state, event);
-    // 越線：游標壓在別人身上時先不要開新視窗（等放開去換），否則照舊即時外移
-    if (detachIntent && !hoverTarget) void resolveDrop(state, event);
+    // Chrome 模型：**垂直**離開分頁列才算拉出去；水平左右只是排序
+    const intent = dy > DETACH_THRESHOLD || outsideViewport(event);
+    detachIntent = intent;
+    if (intent) {
+
+      state.dx = 0;
+      // 拖曳中持續低頻問「這點有沒有別的獨立視窗」：命中就請那顆視窗亮細線
+      probeHover(state, event);
+      if (hoverTarget) cancelDetachTimer();
+      else scheduleDetach(state);
+      return;
+    }
+    cancelDetachTimer();
+    // 分頁列內：被拖的分頁跟游標水平走，其他分頁即時讓位（Chrome 手感）
+    followPointer(state, event);
+  }
+
+  function cancelDetachTimer(): void {
+    if (detachTimer) {
+      clearTimeout(detachTimer);
+      detachTimer = null;
+    }
+  }
+
+  /**
+   * 越線後等一小段再彈新視窗（`DETACH_DELAY`）。
+   *
+   * 這段緩衝期游標若落在某顆獨立視窗上，就不彈了，改成在那顆視窗亮細線、等放開交換。
+   * 也避免「拖到一半先彈一顆新視窗，結果又被旁邊的獨立視窗接走」的鬼打牆。
+   */
+  function scheduleDetach(state: DragState): void {
+    if (state.handedOff || detachTimer) return;
+    detachTimer = setTimeout(() => {
+      detachTimer = null;
+      if (state.handedOff || drag !== state) return;
+      if (hoverTarget) return;
+      void windowAt(state.screenX, state.screenY)
+        .catch(() => null)
+        .then((hit) => {
+          if (hit && hit.sessionId !== state.key) {
+            setHover(hit.sessionId, state.key);
+            return;
+          }
+          return handOff(state, state.screenX, state.screenY);
+        });
+    }, DETACH_DELAY);
+  }
+
+  function setHover(target: string | null, dragged: string | null): void {
+    if (target === hoverTarget) return;
+    if (hoverTarget) publishHandoffPreview(hoverTarget, null);
+    hoverTarget = target;
+    if (target) publishHandoffPreview(target, dragged ?? "");
+  }
+
+  /**
+   * 分頁列內排序：游標過中線就即時重排，被拖的分頁用 `translateX` 釘在游標下。
+   *
+   * `dx` 用 `offsetLeft`（不受 transform 影響）算「自然中心」，再讓它對到游標，
+   * 這樣重排後不會累積漂移；其他分頁由 `animate:flip` 補位。
+   */
+  function followPointer(state: DragState, event: PointerEvent): void {
+    const at = insertionAt(event.clientX);
+    if (at !== null) {
+      const to = at > state.from ? at - 1 : at;
+      if (to !== state.from && to >= 0 && to < tabs.length) {
+        sessions.moveTab(state.from, to);
+        state.from = to;
+      }
+    }
+
+    const element = tabElement(state.key);
+    if (!element || !strip) return;
+    const stripRect = strip.getBoundingClientRect();
+    const naturalCenter =
+      stripRect.left + element.offsetLeft - strip.scrollLeft + element.offsetWidth / 2;
+    state.dx = event.clientX - naturalCenter;
+  }
+
+  function tabElement(key: string): HTMLElement | null {
+    return strip?.querySelector<HTMLElement>(`[data-tab-key="${key}"]`) ?? null;
   }
 
   /**
@@ -308,39 +400,9 @@
   }
 
   /**
-   * 越線了，決定要幹什麼：
-   *
-   * - 游標壓在別的獨立視窗上 → 把這顆換進那個視窗（`handOffToWindow`，原地換內容）
-   * - 否則 → 在游標位置開一個新的獨立視窗（`handOff`）
-   *
-   * 只問一次後端：這條路徑走完分頁就交出去了（`handedOff` 鎖住）。
-   */
-  async function resolveDrop(state: DragState, event: PointerEvent): Promise<void> {
-    if (state.handedOff || state.probing) return;
-    state.probing = true;
-    let target: DetachedInfo | null = null;
-    try {
-      target = await windowAt(event.screenX, event.screenY);
-    } catch {
-      target = null;
-    }
-    state.probing = false;
-    if (target && target.sessionId !== state.key) {
-      // 命中：先亮框，等使用者放開才真的換（不要一碰就抽走）
-      if (target.sessionId !== hoverTarget) {
-        if (hoverTarget) publishHandoffPreview(hoverTarget, null);
-        hoverTarget = target.sessionId;
-        publishHandoffPreview(target.sessionId, state.key);
-      }
-      return;
-    }
-    await handOff(state, event);
-  }
-
-  /**
    * 拖到別人身上放開：兩邊互換（它過來、原本那顆回主視窗）。
    *
-   * 只在 `pointerup` 呼叫（拖曳中就換掉太突然，使用者看不到亮框）。
+   * 只在 `pointerup` 呼叫（拖曳中就換掉太突然，使用者看不到提示）。
    */
   async function swapIntoWindow(
     state: DragState,
@@ -349,7 +411,8 @@
   ): Promise<void> {
     if (state.handedOff) return;
     state.handedOff = true;
-    dropIndex = null;
+
+    cancelDetachTimer();
     if (event) releaseCapture(event, state.pointerId);
     drag = null;
     detachIntent = false;
@@ -365,15 +428,15 @@
    * 讓使用者抓著真正的視窗繼續拖。所以這裡只送一次（`handedOff` 鎖住），
    * 之後的 pointermove 直接丟掉（那時已經是 OS 在拖那顆視窗了）。
    */
-  async function handOff(state: DragState, event: PointerEvent): Promise<void> {
+  async function handOff(state: DragState, screenX: number, screenY: number): Promise<void> {
     if (state.handedOff) return;
     state.handedOff = true;
-    dropIndex = null;
+
+    cancelDetachTimer();
     clearHover();
-    releaseCapture(event, state.pointerId);
-    const ok = await sessions.detachToWindow(state.key, { x: event.screenX, y: event.screenY }, { follow: true });
     drag = null;
     detachIntent = false;
+    const ok = await sessions.detachToWindow(state.key, { x: screenX, y: screenY }, { follow: true });
     if (!ok) toasts.show("這顆會話還不能外移（先讓它跑起來）", "error");
   }
 
@@ -381,23 +444,23 @@
     const state = drag;
     if (!state) return;
     const intent = detachIntent;
-    const target = dropIndex;
     const started = state.started;
     const handedOff = state.handedOff;
     const hovered = hoverTarget;
     drag = null;
     detachIntent = false;
-    dropIndex = null;
+
+    cancelDetachTimer();
     clearHover();
     releaseCapture(event, state.pointerId);
-    // 已經越線外移：視窗是作業系統在拖，放手不干我們的事
+    // 已經外移：視窗是作業系統在拖，放手不干我們的事
     if (handedOff) return;
     // 單純點一下：自己叫 activate（因為 pointer capture 後 click 不一定落在內層 button）
     if (!started) {
       sessions.activate(state.key);
       return;
     }
-    // 拖到別的獨立視窗上：放開才換（亮框在同一顆視窗裡，使用者看得到）
+    // 拖到別的獨立視窗上：只在這裡真的換（拖曳中只亮細線）
     if (hovered || intent) {
       const landing = hovered ?? (await confirmHover(event));
       if (landing && landing !== state.key) {
@@ -406,14 +469,11 @@
       }
     }
     if (intent) {
-      // 沒被 `handOff` 接手（例如剛好 detach 失敗，或正在開新視窗）：放開時再試一次
+      // 緩衝期还没到就放開：直接開新視窗（不要讓手勢空轉）
       await sessions.detachToWindow(state.key, { x: event.screenX, y: event.screenY }, { follow: true });
       return;
     }
-    if (target === null) return;
-    // 插入點在原本位置的前後都等於沒動
-    if (target === state.from || target === state.from + 1) return;
-    sessions.moveTab(state.from, target > state.from ? target - 1 : target);
+    // 分頁列內排序：拖曳中已經即時重排過了，放開不需要再動
   }
 
   /** 放掉指標捕獲（抓不到就算了，例如元素已經被換掉） */
@@ -430,9 +490,10 @@
 
   function cancelDrag(event?: PointerEvent): void {
     releaseCapture(event, drag?.pointerId);
+    cancelDetachTimer();
     drag = null;
     detachIntent = false;
-    dropIndex = null;
+
     clearHover();
   }
 </script>
@@ -460,35 +521,34 @@
     role="tablist"
     aria-label="開啟中的會話"
   >
-    <!-- 有人把獨立視窗對準這條窄帶：發光虛線停靠框（pointer-events-none，不會擋操作） -->
-    {#if dockPreview}
+    <!-- 獨立視窗拉回來：在游標對應的位置留一個分頁寬的缺口（Chrome 式插槽） -->
+    {#if dockSlotIndex === 0}
       <div
-        class="pointer-events-none absolute inset-0 z-10 flex items-center justify-end border-2 border-dashed border-emerald-400/90 bg-emerald-400/10 pr-2 shadow-[inset_0_0_16px_rgba(52,211,153,0.35),0_0_14px_rgba(52,211,153,0.55)]"
-      >
-        <span
-          class="flex items-center gap-1.5 rounded bg-emerald-400/25 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-200"
-        >
-          <ArrowDownToLine class="size-3.5" />
-          放開以合併回分頁
-        </span>
-      </div>
+        class="pointer-events-none h-6 shrink-0 rounded-md border border-dashed border-emerald-400/90 bg-emerald-400/10 shadow-[0_0_10px_rgba(52,211,153,0.45)]"
+        style:width="{DOCK_SLOT_WIDTH}px"
+        data-dock-slot
+      ></div>
     {/if}
     {#each tabs as store, index (store.key)}
-      <div
-        class="group relative flex max-w-[16rem] shrink-0 items-center gap-1 rounded-md border px-1.5 py-0.5 text-xs transition-colors {store.key ===
-        sessions.activeId
-          ? 'border-border bg-accent text-foreground'
-          : 'border-transparent text-muted-foreground hover:bg-accent/50'} {dropIndex === index ||
-        dropIndex === index + 1
-          ? 'ring-1 ring-ring'
-          : ''} {drag?.started && drag.key === store.key ? 'opacity-40' : ''}"
-        role="presentation"
-        data-tab-index={index}
-        data-dock-flash={sessions.justDockedKey === store.key ? "" : undefined}
-        oncontextmenu={(event) => openMenu(event, store)}
-        onauxclick={(event) => onAuxClick(event, store)}
-        onpointerdown={(event) => onPointerDown(event, store, index)}
-      >
+      <div class="flex shrink-0 items-center gap-1" animate:flip={{ duration: drag?.key === store.key ? 0 : 140 }}>
+        <div
+          class="group relative flex max-w-[16rem] shrink-0 items-center gap-1 rounded-md border px-1.5 py-0.5 text-xs transition-colors {store.key ===
+          sessions.activeId
+            ? 'border-border bg-accent text-foreground'
+            : 'border-transparent text-muted-foreground hover:bg-accent/50'} {drag?.started && drag.key === store.key
+            ? 'z-10 cursor-grabbing opacity-90 shadow-lg'
+            : ''}"
+          role="presentation"
+          data-tab-index={index}
+          data-tab-key={store.key}
+          data-dock-flash={sessions.justDockedKey === store.key ? "" : undefined}
+          style:transform={drag?.started && drag.key === store.key && !detachIntent
+            ? `translateX(${drag.dx}px)`
+            : undefined}
+          oncontextmenu={(event) => openMenu(event, store)}
+          onauxclick={(event) => onAuxClick(event, store)}
+          onpointerdown={(event) => onPointerDown(event, store, index)}
+        >
         <span
           aria-hidden="true"
           class="pointer-events-none absolute inset-0 -z-10 rounded-md {sessions.justDockedKey === store.key
@@ -523,6 +583,14 @@
           <X class="size-3" />
         </button>
       </div>
+        {#if dockSlotIndex === index + 1}
+          <div
+            class="pointer-events-none h-6 shrink-0 rounded-md border border-dashed border-emerald-400/90 bg-emerald-400/10 shadow-[0_0_10px_rgba(52,211,153,0.45)]"
+            style:width="{DOCK_SLOT_WIDTH}px"
+            data-dock-slot
+          ></div>
+        {/if}
+      </div>
     {/each}
 
     <!-- ghost 分頁：這顆會話住在獨立視窗裡，主視窗只留一個入口 -->
@@ -547,22 +615,16 @@
   </div>
 {/if}
 
-<!-- 拖曳中跟著游標的分頁浮動預覽：達到外移距離就加發光外框 -->
-{#if drag?.started}
+<!-- 只在「要拉出去」時才跟隨游標显示提示；分頁列內排序不出現任何文字框（Chrome 行為） -->
+{#if drag?.started && detachIntent}
   <div
-    class="pointer-events-none fixed z-50 flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs backdrop-blur transition-all duration-150 {detachIntent
-      ? 'border-sky-400/90 bg-popover/95 font-medium text-popover-foreground shadow-[0_0_0_1px_rgba(56,189,248,0.75),0_0_18px_rgba(56,189,248,0.6)]'
-      : 'border-border bg-popover/80 text-popover-foreground/80 shadow-md'}"
+    class="pointer-events-none fixed z-50 flex items-center gap-1.5 rounded-md border border-sky-400/90 bg-popover/95 px-2 py-1 text-xs font-medium text-popover-foreground shadow-[0_0_0_1px_rgba(56,189,248,0.75),0_0_18px_rgba(56,189,248,0.6)] backdrop-blur"
     style="left: {drag.pointerX + 12}px; top: {drag.pointerY + 12}px;"
+    data-detach-hint
   >
-    {#if detachIntent}
-      <ArrowUpRight class="size-3.5 shrink-0 text-sky-400" />
-      <span class="whitespace-nowrap">放開以在獨立視窗開啟</span>
-      <span class="max-w-[10rem] truncate text-muted-foreground">{labels.get(drag.key) ?? drag.key}</span>
-    {:else}
-      <AppWindow class="size-3 shrink-0 text-muted-foreground" />
-      <span class="max-w-[14rem] truncate">{labels.get(drag.key) ?? drag.key}</span>
-    {/if}
+    <ArrowUpRight class="size-3.5 shrink-0 text-sky-400" />
+    <span class="whitespace-nowrap">放開以在獨立視窗開啟</span>
+    <span class="max-w-[10rem] truncate text-muted-foreground">{labels.get(drag.key) ?? drag.key}</span>
   </div>
 {/if}
 

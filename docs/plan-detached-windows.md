@@ -17,7 +17,10 @@
 - ✅ **獨立視窗切換會話**：頂部「切換」選單（`tabsSync.ts` 廣播＋`rpc_pool_status`）；選主視窗那顆＝先 detach 它再 dock 自己。
 - ✅ **跨視窗拖曳換會話**：`window_at(x, y)` 命中判斷（直接讀視窗幾何，不信 tracker）＋ `hand_off_to`（同一個視窗 `navigate`，label 不變、pid 不變）。
 - ✅ **拖曳預覽亮框**：拖曳中 120ms 節流問 `window_at`，命中就 `emit handoff://preview`；目標視窗整片綠框，`pointerup` 再確認一次落點才真換。
-- ⏭ 剩下：多螢幕／混 DPI、真拖曳人工手感驗。
+- ✅ **Chrome 式分頁模型**：水平拖曳即時排序（translateX＋flip，無文字框）；垂直 **32px** 才拉出（`DETACH_DELAY` 220ms 緩衝）。
+- ✅ **拉回合併用缺口佔位**：`dock://preview` 帶游標 X，主視窗留一個分頁寬的空位，放開按該位置插回。
+- ✅ **新視窗不閃白（`background_color`）、拉出不誤吸（500ms 冷卻）、視窗標題＝分頁標題（含 #n）**。
+- ⏭ 剩下：真滑鼠手感人工驗、多螢幕／混 DPI。
 
 ---
 

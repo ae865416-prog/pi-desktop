@@ -385,7 +385,7 @@ async function cmdPreview() {
   const s = await session();
   const hostKey = `prev-host-${Date.now()}`;
   const dragKey = `prev-drag-${Date.now()}`;
-  const banner = "放開就把這顆換過來";
+  const banner = "[data-handoff-indicator]";
   let pass = true;
   const check = (label, ok) => {
     STEP(label, ok ? "PASS" : "FAIL");
@@ -411,7 +411,7 @@ async function cmdPreview() {
 
     const d = await connect(det.webSocketDebuggerUrl);
     await new Promise((r) => setTimeout(r, 800));
-    const has = () => d.evaluate(`document.body.innerText.includes(${JSON.stringify(banner)})`);
+    const has = () => d.evaluate(`!!document.querySelector(${JSON.stringify(banner)})`);
     check("preview_hidden_initially", (await has()) === false);
 
     await emitPreview(hostKey, true);

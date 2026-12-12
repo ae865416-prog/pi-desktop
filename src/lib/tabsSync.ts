@@ -9,6 +9,8 @@
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export const EVENT_TABS = "tabs://changed";
+/** 獨立視窗剛開好、對清單一無所知時，主動要一份（`emit` 不會回放舊事件） */
+export const EVENT_TABS_REQUEST = "tabs://request";
 
 /** 一筆分頁摘要：只放「切換器要顯示什麼」跟「搬過去要帶什麼」 */
 export type TabSummary = {
@@ -30,4 +32,14 @@ export function publishTabs(tabs: TabSummary[]): void {
 
 export function onTabsChanged(handler: (tabs: TabSummary[]) => void): Promise<UnlistenFn> {
   return listen<TabSummary[]>(EVENT_TABS, (event) => handler(event.payload ?? []));
+}
+
+/** 獨立視窗用：告訴主視窗「請再廣播一次分頁清單」 */
+export function requestTabs(): void {
+  void emit(EVENT_TABS_REQUEST, null).catch(() => {});
+}
+
+/** 主視窗用：有人要清單就重新廣播 */
+export function onTabsRequest(handler: () => void): Promise<UnlistenFn> {
+  return listen(EVENT_TABS_REQUEST, () => handler());
 }

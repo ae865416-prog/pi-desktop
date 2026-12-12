@@ -47,6 +47,10 @@ export interface DockPayload {
 export interface DockPreviewPayload {
   sessionId: string;
   inside: boolean;
+  /** 游標位置（physical px）；主視窗用它算「放開要插到第幾個分頁」 */
+  cursorX: number;
+  /** 主視窗的 scale_factor（把 physical 換回 CSS px） */
+  scale: number;
 }
 
 /** pointerup 拿到的螢幕座標（CSS px）。省略就從主視窗往右下錯開。 */

@@ -42,6 +42,11 @@ const DOCK_PAD_CSS: f64 = 24.0;
 const DRAGGING_WINDOW: Duration = Duration::from_millis(300);
 /// 游標輪詢間隔：10ms（Rust 側只是兩個 win32 呼叫，成本可忽略）
 const CURSOR_POLL: Duration = Duration::from_millis(10);
+/// 獨立視窗剛彈出來的冷卻期：這段時間內不參與自動吸附。
+///
+/// 沒有它就會出現「拉到桌面空白處放開，卻被主視窗誤吞回去」——因為視窗是跟著游標建的，
+/// 放開那一瞬間游標常還在主視窗頂部附近，`down→up` 直接命中熱區。
+const DOCK_COOLDOWN: Duration = Duration::from_millis(500);
 /// 即時外移時，新視窗上緣要落在游標下方多少（CSS px）—— 讓標題列剛好被抓住
 const FOLLOW_TOP_OFFSET_CSS: f64 = 14.0;
 /// 即時外移後等多久再叫 `start_dragging`（要等 webview 出來才有錨點）
@@ -82,6 +87,8 @@ pub struct MoveState {
     pub rect: ScreenRect,
     /// 最後一次收到 `Moved` 的時間（或建立時間）
     pub last_moved: Instant,
+    /// 視窗建立時間：剛彈出來的一段時間內不要自動吸附（見 `DOCK_COOLDOWN`）
+    pub created: Instant,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -113,6 +120,10 @@ struct DockPayload {
 struct DockPreviewPayload {
     session_id: String,
     inside: bool,
+    /// 游標位置（physical px）：主視窗用它算「放開會插到第幾個分頁」
+    cursor_x: f64,
+    /// 主視窗的 scale_factor（前端把 physical 換回 CSS px）
+    scale: f64,
 }
 
 /// 視窗 label。sessionId 可能帶 `/`、`:` 之類的檔名字元，全部走同一套消毒。
@@ -378,6 +389,7 @@ pub async fn detach_session(
                         height: size.height as f64,
                     },
                     last_moved: Instant::now(),
+                    created: Instant::now(),
                 },
             );
         }
@@ -427,6 +439,7 @@ pub async fn detach_session(
                     MoveState {
                         rect,
                         last_moved: Instant::now(),
+                        created: Instant::now(),
                     },
                 );
             }
@@ -742,6 +755,10 @@ fn cursor_in_zone(zone: Option<ScreenRect>, cursor: (i32, i32)) -> bool {
 /// - 最近 300ms 內有 `Moved`（正在被拖）
 /// - 視窗是聚焦的（拖曳中一定是前景）
 fn is_dragging_window(state: &MoveState, focused: bool) -> bool {
+    // 剛彈出來的視窗還在冷卻期：不參與吸附（拉到空白處放開就不會被誤吞）
+    if state.created.elapsed() < DOCK_COOLDOWN {
+        return false;
+    }
     focused || state.last_moved.elapsed() < DRAGGING_WINDOW
 }
 
@@ -760,6 +777,11 @@ pub fn spawn_dock_watcher(app: AppHandle) {
         let mut dragging_key: Option<String> = None;
         loop {
             std::thread::sleep(CURSOR_POLL);
+            // 前端要把 physical 游標換回 CSS px 才能算「插到第幾個分頁」
+            let scale = app
+                .get_webview_window("main")
+                .and_then(|window| window.scale_factor().ok())
+                .unwrap_or(1.0);
             let zone = app
                 .state::<DockTarget>()
                 .0
@@ -793,6 +815,8 @@ pub fn spawn_dock_watcher(app: AppHandle) {
                         DockPreviewPayload {
                             session_id,
                             inside: false,
+                            cursor_x: 0.0,
+                            scale,
                         },
                     );
                 }
@@ -844,6 +868,8 @@ pub fn spawn_dock_watcher(app: AppHandle) {
                                 DockPreviewPayload {
                                     session_id: previous,
                                     inside: false,
+                                    cursor_x: 0.0,
+                                    scale,
                                 },
                             );
                         }
@@ -854,6 +880,8 @@ pub fn spawn_dock_watcher(app: AppHandle) {
                             DockPreviewPayload {
                                 session_id: session_id.clone(),
                                 inside: true,
+                                cursor_x: cursor.x as f64,
+                                scale,
                             },
                         );
                     }
@@ -865,6 +893,8 @@ pub fn spawn_dock_watcher(app: AppHandle) {
                     DockPreviewPayload {
                         session_id: previous,
                         inside: false,
+                        cursor_x: 0.0,
+                        scale,
                     },
                 );
             }
@@ -877,6 +907,9 @@ pub fn spawn_dock_watcher(app: AppHandle) {
                         DockPreviewPayload {
                             session_id: session_id.clone(),
                             inside: false,
+                            // 放開的位置也帶上：前端做最後一次插入位置確認
+                            cursor_x: cursor.x as f64,
+                            scale,
                         },
                     );
                     if let Err(error) = dock_internal(&app, &session_id, "drop") {
@@ -952,7 +985,9 @@ mod tests {
                 width,
                 height,
             },
+            // 測試預設「早就建好了」：冷卻期不參與，避免把每條測試都弄成涼的
             last_moved: Instant::now(),
+            created: Instant::now() - DOCK_COOLDOWN - Duration::from_millis(1),
         }
     }
 
@@ -993,6 +1028,28 @@ mod tests {
         };
         assert!(!is_dragging_window(&stale, false));
         assert!(is_dragging_window(&stale, true));
+    }
+
+    #[test]
+    fn freshly_created_window_is_not_a_dock_candidate() {
+        // 剛彈出來的視窗：冷卻期內不參與吸附（不然「拉到桌面放開」會被主視窗誤吞）
+        let brand_new = MoveState {
+            rect: ScreenRect {
+                x: 0.0,
+                y: 0.0,
+                width: 900.0,
+                height: 700.0,
+            },
+            last_moved: Instant::now(),
+            created: Instant::now(),
+        };
+        assert!(!is_dragging_window(&brand_new, true));
+        // 過了冷卻期、而且有焦點 → 可以吸
+        let settled = MoveState {
+            created: Instant::now() - DOCK_COOLDOWN - Duration::from_millis(1),
+            ..brand_new
+        };
+        assert!(is_dragging_window(&settled, true));
     }
 
     #[test]
