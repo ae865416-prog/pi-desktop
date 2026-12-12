@@ -12,9 +12,9 @@
   - **重啟還原**：`settings.openTabs[].detached` ＋ `sessions.parkedIds`；開程式 `restoreDetached()` 最多自動擺回 2 颗（位置從 `detached.json` 回來），其餘留 ghost 等點——跟「不要一次 spawn 一堆 pi」的規則一致。
   - **獨立視窗切換會話**：頂部「切換」選單（`src/lib/tabsSync.ts` 廣播分頁清單＋`rpc_pool_status`）。選到主視窗那顆＝先 detach 它、再 `dock_session` 自己（進程都不重開）；選到別的獨立視窗＝把那顆叫到前景。
   - **拖到別人身上換會話**：主視窗拖分頁越線時先問 `window_at(x, y)`，命中某顆獨立視窗就走 `hand_off_to`（同一個視窗 `navigate` 換內容、label 不變），空白處才開新視窗。原本住在裡面的那顆自動回主視窗分頁。
-  - **分頁互動（Chrome 模型）**：水平拖曳＝即時排序（`translateX` 跟游標、其他分頁 `animate:flip` 讓位、不出現任何文字框）；**垂直 32px** 或游標出視窗才拉出。越線到彈窗之間留 220ms 緩衝（`DETACH_DELAY`），讓「拖到別的獨立視窗上」有機會命中。
+  - **分頁互動（Chrome 模型）**：水平拖曳＝即時排序（排除自己後比對**50% 中線**，一跨過就 `moveTab`；被拖分頁 `translateX` 跟游標、其他分頁 `animate:flip` 150ms 擠開；拖曳中不出現任何文字框）。**垂直 28px** 或游標出視窗就**零延遲**外移（不判斷有沒有別的獨立視窗）。
   - **拉回合併改 Chrome 式插槽**：Rust 的 `dock://preview` 帶 `cursorX`／`scale`，主視窗算出缺口位置並留一個分頁寬的空位（`data-dock-slot`），放開按那個位置插回去（`pendingDockIndex` → `insertVisibleAt`），不再一律塞最右邊。
-  - **拖到別人身上只有頂部 3px 細線**（`data-handoff-indicator`），不放文字框也不蓋整片綠底。
+  - **不做「拖到別的獨立視窗互換」**：那隻手勢跟「越線即彈窗」互斥，已整組移除（前端、Rust `window_at`／`hand_off_to`、探針都清掉）。
   - **新視窗不閃白**：`WebviewWindowBuilder::background_color(24,24,27)`。
   - **剛拉出不會被誤吸回**：`DOCK_COOLDOWN` 500ms 內不參與吸附（`is_dragging_window` 直接 false）。
   - **標題一致**：獨立視窗標題＝主視窗分頁標題（會話名 → 工作區資料夾名 → #n 編號），靠 `tabs://request` 主動要清單；不再是 `Pi desktop — s1`。
@@ -22,13 +22,13 @@
   - 改完功能**一定要重編再驗**（`npx tauri build --no-bundle`）；exe 被自己開著就編不動，換 `CARGO_TARGET_DIR` 編到旁邊。其餘坑在 `docs/PITFALLS.md`「驗收環境」。
 - 多工作區並行（六期＋第 7 輪補強）已在 `main`；同時最多 6 顆會話，上限前端先擋。
 - 能力中心、對話多媒體、權限四段（`DEFAULT_TIER = "unrestricted"`）都已完成。決策在 `docs/adr/`，規格在 `docs/plan-*.md`。
-- 驗證現況：`cargo test` 86 passed、`npm run check` 0 error／0 warning、`npm run build` 綠；`release-probe` 的 `smoke`／`ui`／`geometry`／`switch`／`handoff`／`preview` 全綠；另外用 CDP 合成 pointer 驗過「水平拖曳只換序不開窗」、「插槽跟著游標移動」、「兩個獨立視窗標題 = 分頁標題且唯一」。
+- 驗證現況：`cargo test` 86 passed、`npm run check` 0 error／0 warning、`npm run build` 綠；`release-probe` 的 `smoke`／`ui`／`geometry`／`switch` 全綠；CDP 合成手勢驗過「跨 50% 中線即換位且不出現文字框」、「垂直 28px 後 125ms 內視窗已建好」（含 50ms 輪詢粒度）、「`window_at` 命令已不存在」。
 
 ## 下一步
 
-1. **真滑鼠手感還沒人工驗**：垂直 32px 拉出、拖到別的獨立視窗放開、拉回合併的缺口位置，都要人拖一次才算數。
-2. **多螢幕／混 DPI 未驗**：`window_at` 現在用主視窗的 `scale_factor` 換算，混 DPI 時對非主螢幕會偏。
-3. 小的收尾：`hand_off_to` 之後目標視窗的 `DockTracker` 矩形沒重建（`Moved` 會自己補上）。
+1. **真滑鼠手感還沒人工驗**：50% 中線換位的靈敏度、垂直 28px 拉出的滑順度、拉回合併的缺口位置。
+2. **多螢幕／混 DPI 未驗**：幾何還原與熱區換算跨螢幕要再看。
+3. 小的收尾：沒有。
 - 其餘等風派。
 
 ## 踩坑

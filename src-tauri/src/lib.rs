@@ -118,8 +118,6 @@ pub fn run() {
             windows::list_detached,
             windows::focus_detached,
             windows::set_tab_strip_rect,
-            windows::window_at,
-            windows::hand_off_to,
             files::read_workspace_file,
             files::write_workspace_file,
             files::read_external_file,

@@ -95,38 +95,9 @@ export function focusDetached(sessionId: string): Promise<void> {
   return invoke("focus_detached", { sessionId });
 }
 
-/**
- * 主視窗拖著分頁、游標壓在某顆獨立視窗上（放開就換會話）。
- *
- * 由主視窗 `emit` 廣播，目標視窗自己比對 `targetSessionId` 後亮框。
- */
-export const HANDOFF_PREVIEW_EVENT = "handoff://preview";
-
-export type HandoffPreviewPayload = {
-  /** 被拖的那顆；`inside: false` 時只是「離開了」的通知 */
-  sessionId: string;
-  /** 被壓到的視窗現在裝的會話 */
-  targetSessionId: string;
-  inside: boolean;
-};
-
 /** 對帳用：現在哪些會話在獨立視窗裡（已自動清掉關閉的殘留） */
 export function listDetached(): Promise<DetachedInfo[]> {
   return invoke<DetachedInfo[]>("list_detached");
-}
-
-/**
- * 這個螢幕座標（CSS px）落在哪一顆獨立視窗上。
- *
- * 分頁拖曳途中拿它判斷「是拉到空白處（＝開新視窗）還是丟到別人身上（＝換會話）」。
- */
-export function windowAt(x: number, y: number): Promise<DetachedInfo | null> {
-  return invoke<DetachedInfo | null>("window_at", { x, y });
-}
-
-/** 把這顆會話換進那個獨立視窗（原本那顆回主視窗，進程都不重開） */
-export function handOffTo(sessionId: string, targetSession: string): Promise<void> {
-  return invoke("hand_off_to", { sessionId, targetSession });
 }
 
 /**

@@ -24,7 +24,6 @@ import {
   DOCK_EVENT,
   detachSession,
   focusDetached as focusDetachedWindow,
-  handOffTo,
   listDetached,
   onDetachedChange,
   watchDetachedWindows,
@@ -518,27 +517,6 @@ class SessionsStore {
         ...options,
         memoryKey: store.sessionFile ?? store.sessionPath ?? null,
       });
-      return true;
-    } catch (e) {
-      toasts.show(e instanceof Error ? e.message : String(e), "error");
-      return false;
-    }
-  }
-
-  /**
-   * 把一顆分頁拖到某個既有獨立視窗上放開：**兩邊互換**。
-   *
-   * 後端用 `navigate` 原地換內容（不開新視窗、不殺進程）；原本住在裡面的那顆
-   * 會變成主視窗分頁（後端廣播 `detachedIds` 少了它，分頁自然回來）。
-   */
-  async handOffToWindow(key: string, targetSession: string): Promise<boolean> {
-    const store = this.#runtimes.get(key);
-    if (!store?.running) {
-      toasts.show("這顆會話還沒跑起來，先送一句讓它醒來", "error");
-      return false;
-    }
-    try {
-      await handOffTo(key, targetSession);
       return true;
     } catch (e) {
       toasts.show(e instanceof Error ? e.message : String(e), "error");

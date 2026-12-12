@@ -24,13 +24,11 @@
   import { shellSessionId } from "$lib/windowShell.js";
   import {
     DOCK_PREVIEW_EVENT,
-    HANDOFF_PREVIEW_EVENT,
     detachSession,
     dockSession,
     focusDetached as focusDetachedWindow,
     listDetached,
     type DockPreviewPayload,
-    type HandoffPreviewPayload,
   } from "$lib/windows.js";
 
   /** 接管結果：null＝還在接、true＝接到了、false＝那顆進程已經沒了 */
@@ -38,8 +36,6 @@
   let docking = $state(false);
   /** 拖到主視窗分頁列旁邊了（Rust 算好熱區才通知） */
   let dropReady = $state(false);
-  /** 主視窗有人拖著別的分頁壓在這個視窗上（放開就換過來） */
-  let handoffReady = $state(false);
   /** 主視窗廣播過來的分頁清單（標題用） */
   let summaries = $state<TabSummary[]>([]);
   /** 切換器：池裡活著的會話／現在各自住在哪裡 */
@@ -64,12 +60,6 @@
     // 停手 250ms 後 Rust 會自己合併；這條只是告訴使用者「現在放開就會合併」
     void listen<DockPreviewPayload>(DOCK_PREVIEW_EVENT, (event) => {
       if (event.payload?.sessionId === shellSessionId) dropReady = Boolean(event.payload?.inside);
-    });
-    // 主視窗拖著別的分頁壓過來：亮框，等對方放開就換（後端 `hand_off_to`）
-    void listen<HandoffPreviewPayload>(HANDOFF_PREVIEW_EVENT, (event) => {
-      const payload = event.payload;
-      if (!payload || payload.targetSessionId !== shellSessionId) return;
-      handoffReady = Boolean(payload.inside);
     });
     // 主視窗的分頁清單（切換器與標題編號都要它）
     void onTabsChanged((tabs) => {
@@ -202,13 +192,6 @@
 <div
   class="relative flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground"
 >
-  <!-- 主視窗拖著別的分頁壓過來：只在頂部亮一條細線（Chrome 式 drop indicator，不出現文字框） -->
-  {#if handoffReady}
-    <div
-      class="pointer-events-none absolute inset-x-0 top-0 z-50 h-[3px] bg-emerald-400 shadow-[0_0_12px_rgba(52,211,153,0.9)]"
-      data-handoff-indicator
-    ></div>
-  {/if}
   <header
     class="flex h-9 shrink-0 items-center gap-2 border-b border-border bg-sidebar px-2 text-xs {dropReady
       ? 'border-b-emerald-400 bg-emerald-400/10'
