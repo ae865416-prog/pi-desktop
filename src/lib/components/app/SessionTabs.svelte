@@ -38,6 +38,13 @@
   const DETACH_THRESHOLD = 28;
   /** 移動超過這個距離才進入拖曳（低於 15px 都還算「點一下」，不然手抖就變拖曳） */
   const DRAG_THRESHOLD = 15;
+  /**
+   * 水平排序的換位門檻：游標跨過相鄰分頁「寬度 × 這個比率」的位置就讓位。
+   *
+   * 50%（中間）＝要拖到分頁一半才換；25% 往右極靈敏（跨過左四分之一就挿開），
+   * 往左則要退得比較多才會回去 —— 風實測選 25% 手感最順。
+   */
+  const SORT_CROSS_RATIO = 0.25;
   /** 拉回合併時，缺口佔位大概一個分頁寬 */
   const DOCK_SLOT_WIDTH = 108;
 
@@ -266,7 +273,7 @@
     let target = others.length;
     for (let index = 0; index < others.length; index += 1) {
       const rect = others[index].getBoundingClientRect();
-      if (event.clientX < rect.left + rect.width / 2) {
+      if (event.clientX < rect.left + rect.width * SORT_CROSS_RATIO) {
         target = index;
         break;
       }
