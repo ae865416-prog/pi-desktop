@@ -97,6 +97,20 @@ export function listDetached(): Promise<DetachedInfo[]> {
 }
 
 /**
+ * 這個螢幕座標（CSS px）落在哪一顆獨立視窗上。
+ *
+ * 分頁拖曳途中拿它判斷「是拉到空白處（＝開新視窗）還是丟到別人身上（＝換會話）」。
+ */
+export function windowAt(x: number, y: number): Promise<DetachedInfo | null> {
+  return invoke<DetachedInfo | null>("window_at", { x, y });
+}
+
+/** 把這顆會話換進那個獨立視窗（原本那顆回主視窗，進程都不重開） */
+export function handOffTo(sessionId: string, targetSession: string): Promise<void> {
+  return invoke("hand_off_to", { sessionId, targetSession });
+}
+
+/**
  * 主視窗回報分頁列看不看得到（`null`＝現在沒有停靠熱區）。
  *
  * 熱區矩形由 Rust 拿主視窗幾何算（頂部 64 CSS px），判定用**游標位置**，不是視窗幾何。

@@ -1,1 +1,1 @@
-{"default":{"identifier":"default","description":"主視窗與分頁獨立視窗的預設權限（獨立視窗 label 一律 detached-*，沒列在這裡 invoke 會被擋＝白畫面）","local":true,"windows":["main","detached-*"],"permissions":["core:default","dialog:default","opener:default"]}}
+{"default":{"identifier":"default","description":"主視窗與分頁獨立視窗的預設權限（獨立視窗 label 一律 detached-*，沒列在這裡 invoke 會被擋＝白畫面）","local":true,"windows":["main","detached-*"],"permissions":["core:default","core:window:allow-set-title","core:window:allow-close","dialog:default","opener:default"]}}

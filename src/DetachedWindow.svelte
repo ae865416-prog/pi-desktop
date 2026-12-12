@@ -9,6 +9,7 @@
   import { onMount } from "svelte";
   import Minimize2 from "@lucide/svelte/icons/minimize-2";
   import Layers from "@lucide/svelte/icons/layers";
+  import { getCurrentWindow } from "@tauri-apps/api/window";
   import { listen } from "@tauri-apps/api/event";
   import { invoke } from "@tauri-apps/api/core";
   import CenterPane from "$lib/components/app/CenterPane.svelte";
@@ -64,6 +65,18 @@
     void onTabsChanged((tabs) => {
       summaries = tabs;
     });
+  });
+
+  // 視窗標題跟著會話跑（後端建視窗時只知道 sessionId，會話名要等接上才拿到）
+  $effect(() => {
+    if (attached !== true) return;
+    const title = sessions.active?.sessionTitle?.trim();
+    if (!title) return;
+    void getCurrentWindow()
+      .setTitle(`${title} — Pi desktop`)
+      .catch(() => {
+        // 沒有 allow-set-title 的舊版就算了，不影響功能
+      });
   });
 
   /** 開面板／切換前對帳：只有真的在跑的會話能被搬過來 */

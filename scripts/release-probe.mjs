@@ -13,6 +13,7 @@
 //   node scripts/release-probe.mjs ui             外移後檢 detached 視窗有沒有真的 render
 //   node scripts/release-probe.mjs geometry       幾何記憶：先塞一筆位置，外移時要擺回那筆
 //   node scripts/release-probe.mjs switch         獨立視窗的「切換會話」能不能把別颗換進來
+//   node scripts/release-probe.mjs handoff        拖到別人身上：window_at 命中判定 ＋ hand_off_to 原地換內容
 //   node scripts/release-probe.mjs dockall        把所有獨立視窗收回（清場）
 //
 // 拖曳手感、游標跟視窗、綠框這種要真滑鼠的，這支不驗 —— 留給人自己拖。
@@ -291,6 +292,93 @@ async function cmdSwitch() {
   if (!pass) process.exitCode = 1;
 }
 
+// ── 拖到別人身上：window_at 命中判定 ＋ hand_off_to 原地換內容
+async function cmdHandoff() {
+  const s = await session();
+  const aKey = `ho-a-${Date.now()}`;
+  const bKey = `ho-b-${Date.now()}`;
+  let pass = true;
+  const check = (label, ok) => {
+    STEP(label, ok ? "PASS" : "FAIL");
+    if (!ok) pass = false;
+  };
+
+  await s.invoke("rpc_open_session", { sessionId: aKey, cwd: CWD, tier: "readonly" });
+  await s.invoke("rpc_open_session", { sessionId: bKey, cwd: CWD, tier: "readonly" });
+  const pidA = await s.invoke("rpc_pid", { sessionId: aKey });
+  const pidB = await s.invoke("rpc_pid", { sessionId: bKey });
+  STEP("pids", { a: pidA, b: pidB });
+
+  try {
+    await s.invoke("detach_session", { sessionId: bKey });
+    await new Promise((r) => setTimeout(r, 3200));
+    const detached = (await listTargets()).find((t) => t.url.includes(`sessionId=${bKey}`));
+    check("b_detached", Boolean(detached));
+    if (!detached) return;
+
+    const d = await connect(detached.webSocketDebuggerUrl);
+    const box = JSON.parse(
+      await d.evaluate(
+        "JSON.stringify({x:screenX,y:screenY,w:outerWidth,h:outerHeight,dpr:devicePixelRatio})",
+      ),
+    );
+    STEP("b_window_box", box);
+    const hit = await s
+      .invoke("window_at", { x: box.x + box.w / 2, y: box.y + box.h / 2 })
+      .catch(() => null);
+    check("window_at_hits_b", hit?.sessionId === bKey);
+    check("window_at_ignores_empty", (await s.invoke("window_at", { x: 20, y: 20 })) == null);
+
+    const labelBefore = (await s.invoke("list_detached")).find((e) => e.sessionId === bKey)?.label;
+    await s.invoke("hand_off_to", { sessionId: aKey, targetSession: bKey });
+    await new Promise((r) => setTimeout(r, 4000));
+
+    const pages = await listTargets();
+    check(
+      "window_now_shows_a",
+      pages.some((t) => t.url.includes(`detached=1&sessionId=${aKey}`)),
+    );
+    check(
+      "window_no_longer_b",
+      !pages.some((t) => t.url.includes(`detached=1&sessionId=${bKey}`)),
+    );
+
+    const registry = await s.invoke("list_detached");
+    check("registry_has_a", registry.some((e) => e.sessionId === aKey));
+    check("registry_dropped_b", !registry.some((e) => e.sessionId === bKey));
+    const labelAfter = registry.find((e) => e.sessionId === aKey)?.label;
+    // 同一個視窗被換內容，label 不會變（＝沒有開新的）
+    check("same_window_label", Boolean(labelBefore) && labelBefore === labelAfter);
+
+    const again = {
+      a: await s.invoke("rpc_pid", { sessionId: aKey }),
+      b: await s.invoke("rpc_pid", { sessionId: bKey }),
+    };
+    STEP("pids_after", again);
+    check("pid_stable", again.a === pidA && again.b === pidB);
+
+    // 新內容真的 render（不是白畫面）
+    await new Promise((r) => setTimeout(r, 1500));
+    const fresh = (await listTargets()).find((t) => t.url.includes(`sessionId=${aKey}`));
+    if (fresh) {
+      const f = await connect(fresh.webSocketDebuggerUrl);
+      await new Promise((r) => setTimeout(r, 1200));
+      const htmlLen = await f.evaluate("document.body.innerHTML.length");
+      STEP("a_window_html_len", htmlLen);
+      check("a_window_rendered", htmlLen > 5000);
+      f.ws.close();
+    }
+    d.ws.close();
+  } finally {
+    await s.invoke("dock_session", { sessionId: aKey }).catch(() => {});
+    await new Promise((r) => setTimeout(r, 1200));
+    await s.invoke("rpc_close_session", { sessionId: aKey }).catch(() => {});
+    await s.invoke("rpc_close_session", { sessionId: bKey }).catch(() => {});
+    s.ws.close();
+  }
+  if (!pass) process.exitCode = 1;
+}
+
 async function cmdDockAll() {
   const s = await session();
   const list = await s.invoke("list_detached");
@@ -315,6 +403,7 @@ const table = {
   ui: cmdUi,
   geometry: cmdGeometry,
   switch: cmdSwitch,
+  handoff: cmdHandoff,
   dockall: cmdDockAll,
 };
 const fn = table[cmd];

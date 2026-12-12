@@ -5,6 +5,8 @@
   "windows": ["main", "detached-*"],
   "permissions": [
     "core:default",
+    "core:window:allow-set-title",
+    "core:window:allow-close",
     "dialog:default",
     "opener:default"
   ]

@@ -15,7 +15,8 @@
 - ✅ **正式版驗過**：`scripts/release-probe.mjs`（`smoke`／`ui`／`geometry`／`switch`）全綠；手感人工驗過。
 - ✅ **幾何與還原**：`window_state.rs` 的 `detached.json`（鍵＝`sessionFile`）記位置尺寸；`settings.openTabs[].detached` ＋ `sessions.parkedIds` ＋ `restoreDetached()`（最多自動擺回 2 颗）。
 - ✅ **獨立視窗切換會話**：頂部「切換」選單（`tabsSync.ts` 廣播＋`rpc_pool_status`）；選主視窗那顆＝先 detach 它再 dock 自己。
-- ⏭ 剩下：跨視窗**拖曳**分頁進獨立視窗（目前只能用選單換）、多螢幕／混 DPI、小收尾（標題顯示會話名等）。
+- ✅ **跨視窗拖曳換會話**：`window_at(x, y)` 命中判斷（直接讀視窗幾何，不信 tracker）＋ `hand_off_to`（同一個視窗 `navigate`，label 不變、pid 不變）。
+- ⏭ 剩下：拖到別人身上時的預覽亮框（現在直接換）、多螢幕／混 DPI、真拖曳人工手感驗。
 
 ---
 

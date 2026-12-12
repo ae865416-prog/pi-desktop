@@ -87,6 +87,8 @@
 - **`cargo build --release` 編出來的 exe 不是「正式版」**：Tauri 用 build script 的 `TAURI_ENV_*` 決定載 `devUrl` 還是 `frontendDist`，只跑 cargo 會載到 `http://localhost:1420`（vite 沒開就是白畫面）。要驗正式版就 `npx tauri build --no-bundle`，別繞過它的 build script。
 - **`#[tauri::command]` 的參數上不能放 `///`**：doc comment 展開成 `#[doc]` 屬性，編譯器直接擋 `allow, cfg, cfg_attr, deny, expect, forbid, and warn are the only allowed built-in attributes`。說明寫在函式 doc 或換成 `//`。
 - **重啟還原的兩張清單不要混在一起**：`detachedIds` 是後端廣播的「現在真的有視窗」，會被整份覆寫；「上次在哪、這次還沒醒」要用另一個 `parkedIds` 自己存。混著用的症狀是畫面重整一次，獨立視窗入口就全消失了（`showsTabStrip` 跟著變 false，連拖回合併的熱區都關掉）。
+- **`hand_off_to` 的視窗 label 不要跟著換**：label 是視窗的身分（`DockTracker`、`windows://changed`、`focus_detached` 全靠它），換會話只改 registry 的鍵，label 維持原樣；否則 tracker 認不出那顆視窗，停靠與焦點全會壞。
+- **`window_at` 要自己讀視窗幾何，不要問 `DockTracker`**：tracker 只在 `Moved`／`Resized` 後才會更新，剛建好或剛 `navigate` 的視窗還沒被寫進去。這個判斷錯了就是使用者拖半天然後落空。
 
 ## 驗收環境
 

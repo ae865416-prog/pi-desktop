@@ -24,6 +24,7 @@ import {
   DOCK_EVENT,
   detachSession,
   focusDetached as focusDetachedWindow,
+  handOffTo,
   listDetached,
   onDetachedChange,
   watchDetachedWindows,
@@ -119,6 +120,17 @@ class SessionsStore {
     return this.all.filter(
       (store) => this.detachedIds.includes(store.key) || this.parkedIds.includes(store.key),
     );
+  }
+
+  /**
+   * 分頁列上要畫成 ghost 的 key：**現在**住在獨立視窗的，加上「上次在、這次還沒醒」的
+   * （`parkedIds`）。少了後者，app 重開後就找不到回到那顆會話的入口。
+   */
+  get ghostIds(): string[] {
+    return [
+      ...this.detachedIds,
+      ...this.parkedIds.filter((key) => !this.detachedIds.includes(key)),
+    ];
   }
 
   /**
@@ -471,6 +483,27 @@ class SessionsStore {
         ...options,
         memoryKey: store.sessionFile ?? store.sessionPath ?? null,
       });
+      return true;
+    } catch (e) {
+      toasts.show(e instanceof Error ? e.message : String(e), "error");
+      return false;
+    }
+  }
+
+  /**
+   * 把一顆分頁拖到某個既有獨立視窗上放開：**兩邊互換**。
+   *
+   * 後端用 `navigate` 原地換內容（不開新視窗、不殺進程）；原本住在裡面的那顆
+   * 會變成主視窗分頁（後端廣播 `detachedIds` 少了它，分頁自然回來）。
+   */
+  async handOffToWindow(key: string, targetSession: string): Promise<boolean> {
+    const store = this.#runtimes.get(key);
+    if (!store?.running) {
+      toasts.show("這顆會話還沒跑起來，先送一句讓它醒來", "error");
+      return false;
+    }
+    try {
+      await handOffTo(key, targetSession);
       return true;
     } catch (e) {
       toasts.show(e instanceof Error ? e.message : String(e), "error");

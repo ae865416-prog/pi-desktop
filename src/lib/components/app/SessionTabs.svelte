@@ -31,6 +31,8 @@
     dockSession,
     focusDetached,
     setTabStripRect,
+    windowAt,
+    type DetachedInfo,
     type DockPreviewPayload,
   } from "$lib/windows.js";
 
@@ -40,8 +42,8 @@
   const DRAG_THRESHOLD = 15;
 
   const tabs = $derived(sessions.openSessions);
-  /** ghost 分頁：key 一定要用 `detachedIds`，本地沒有 store 的（app 重開）也要畫得出來 */
-  const ghosts = $derived(sessions.detachedIds);
+  /** ghost 分頁：key 一定要用「現在在獨立視窗」那組，本地沒有 store 的（app 重開）也要畫得出來 */
+  const ghosts = $derived(sessions.ghostIds);
 
   let menu = $state<{ key: string; x: number; y: number; kind: "tab" | "ghost" } | null>(null);
   let strip = $state<HTMLDivElement | null>(null);
@@ -57,6 +59,8 @@
     pointerId: number;
     /** 已經越線外移（拖曳交給作業系統），後續 pointer 事件全部丟掉 */
     handedOff: boolean;
+    /** 越線後正在問後端「這點有沒有別的獨立視窗」，問的過程中不要再問一次 */
+    probing: boolean;
   };
   let drag = $state<DragState | null>(null);
   /** 已經拖到「放手就開新視窗」的距離外 */
@@ -196,6 +200,7 @@
       pointerY: event.clientY,
       started: false,
       handedOff: false,
+      probing: false,
     };
     detachIntent = false;
     dropIndex = null;
@@ -237,8 +242,49 @@
     // 兩個條件任一個成立就亮：離開分頁列超過 28px，或游標已經甩出視窗外
     detachIntent = far > DETACH_THRESHOLD || outsideViewport(event);
     dropIndex = detachIntent ? null : insertionAt(event.clientX);
-    // 越線即外移：馬上建立獨立視窗並把拖曳交給作業系統（不等放開）
-    if (detachIntent) void handOff(state, event);
+    // 越線即外移：先問「這點是不是壓在別的獨立視窗上」——是就換過去，不是才開新視窗
+    if (detachIntent) void resolveDrop(state, event);
+  }
+
+  /**
+   * 越線了，決定要幹什麼：
+   *
+   * - 游標壓在別的獨立視窗上 → 把這顆換進那個視窗（`handOffToWindow`，原地換內容）
+   * - 否則 → 在游標位置開一個新的獨立視窗（`handOff`）
+   *
+   * 只問一次後端：這條路徑走完分頁就交出去了（`handedOff` 鎖住）。
+   */
+  async function resolveDrop(state: DragState, event: PointerEvent): Promise<void> {
+    if (state.handedOff || state.probing) return;
+    state.probing = true;
+    let target: DetachedInfo | null = null;
+    try {
+      target = await windowAt(event.screenX, event.screenY);
+    } catch {
+      target = null;
+    }
+    if (target && target.sessionId !== state.key) {
+      await swapIntoWindow(state, event, target.sessionId);
+      return;
+    }
+    state.probing = false;
+    await handOff(state, event);
+  }
+
+  /** 拖到別人身上放開：兩邊互換（它過來、原本那顆回主視窗） */
+  async function swapIntoWindow(
+    state: DragState,
+    event: PointerEvent,
+    targetSession: string,
+  ): Promise<void> {
+    if (state.handedOff) return;
+    state.handedOff = true;
+    dropIndex = null;
+    releaseCapture(event, state.pointerId);
+    drag = null;
+    detachIntent = false;
+    const ok = await sessions.handOffToWindow(state.key, targetSession);
+    if (!ok) toasts.show("換不過去，回主視窗再拖一次", "error");
   }
 
   /**
