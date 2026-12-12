@@ -121,7 +121,16 @@
 
   /** 分頁標題：規則在 `$lib/tabOrder.ts`（會話名 → 資料夾名 → 撞名補 #2 #3） */
   const labels = $derived.by(() => {
-    const out = tabLabels(tabs);
+    // 注意：`tabLabels` 吃的是 `title`，而 `RpcStore` 的欄位叫 `sessionTitle` ——
+    // 直接把 store 丟進去會永遠讀不到標題（optional 欄位不會讓 TS 叫），
+    // 症狀就是分頁只剩「工作區名 + #2 #3」。
+    const out = tabLabels(
+      tabs.map((store) => ({
+        key: store.key,
+        title: store.sessionTitle,
+        workspace: store.workspace,
+      })),
+    );
     for (const key of ghosts) {
       const store = sessions.all.find((item) => item.key === key);
       const title = store?.sessionTitle?.trim();

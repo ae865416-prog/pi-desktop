@@ -119,7 +119,14 @@ export function clip(text: string, max = 12): string {
 export interface TabLabelInput {
   key: string;
   /** 會話自己取的名字（pi 跑完一輪才會有） */
-  title?: string | null;
+  /**
+   * 會話自己取的名字（pi 跑完一輪才會有）。
+   *
+   * **故意設成必填**：`RpcStore` 的欄位叫 `sessionTitle`，以前把 store 直接丟進來時
+   * 因為這格是 optional，TypeScript 静静放行、執行期永遠讀到 undefined，
+   * 症狀就是分頁只剩「工作區名 + #2 #3」。必填才擋得住這個誤用。
+   */
+  title: string | null | undefined;
   /** 工作區路徑：還沒取名的分頁用資料夾名 */
   workspace?: string | null;
 }

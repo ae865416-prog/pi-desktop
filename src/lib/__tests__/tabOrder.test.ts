@@ -162,7 +162,12 @@ describe("tabLabels（標題編號）", () => {
   });
 
   it("連工作區都沒有 → 新會話", () => {
-    expect(tabLabels([{ key: "s1" }]).get("s1")).toBe("新會話");
+    expect(tabLabels([{ key: "s1", title: null }]).get("s1")).toBe("新會話");
+  });
+
+  it("標題是 undefined（欄位打錯／還沒讀到）也退回資料夾名", () => {
+    const labels = tabLabels([{ key: "s1", title: undefined, workspace: "D:\\a\\b" }]);
+    expect(labels.get("s1")).toBe("b");
   });
 
   it("太長的標題截 12 個字加省略號，換行壓成空白", () => {

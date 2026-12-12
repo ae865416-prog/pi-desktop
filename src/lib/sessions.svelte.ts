@@ -67,6 +67,10 @@ class SessionsStore {
   /** 上一次廣播出去的分頁清單（沒變就不重發） */
   #lastTabsSignature = "";
   #seq = 0;
+  /** 標題對帳去抖計時器（`scheduleTitleHydrate`） */
+  #titleHydrateTimer: ReturnType<typeof setTimeout> | null = null;
+  /** 對帳進行中就不重入（一次只問一輪） */
+  #hydratingTitles = false;
 
   constructor() {
     bindActiveSession(() => this.active);
@@ -107,6 +111,10 @@ class SessionsStore {
       $effect(() => {
         this.#persistTabs();
         this.#publishTabs();
+        // 分頁標題是 `store.sessionTitle`，但那個値只有 pi 跑起來才會有（舊分頁永遠 null，
+        // 每顆 store 的清單也各管各的）。所以分頁一有動静就排一次對帳，
+        // 不然畫面就只剩「工作區名 + #2 #3」。
+        this.scheduleTitleHydrate();
       });
     });
   }
@@ -425,23 +433,45 @@ class SessionsStore {
    * 只補空的（不蓋使用者改過或 pi 剛送來的），一個工作區只問一次。
    */
   async hydrateTitles(): Promise<void> {
-    const cache = new Map<string, { path: string; title: string | null }[]>();
-    for (const store of this.all) {
-      if (!store.opened || store.running || store.sessionTitle) continue;
-      const file = store.sessionFile ?? store.sessionPath;
-      const workspace = store.workspace;
-      if (!file || !workspace) continue;
-      let rows = cache.get(workspace);
-      if (!rows) {
-        rows = await invoke<{ path: string; title: string | null }[]>("list_sessions", {
-          workspace,
-          limit: null,
-        }).catch(() => [] as { path: string; title: string | null }[]);
-        cache.set(workspace, rows);
+    if (this.#hydratingTitles) return;
+    this.#hydratingTitles = true;
+    try {
+      const cache = new Map<string, { path: string; title: string | null }[]>();
+      for (const store of this.all) {
+        // 跑著的分頁也要補：新開的會話 `sessionFile` 一開始是 null，
+        // 等 pi 回報檔名之後仍然會落在「沒標題」的状態
+        if (!store.opened || store.sessionTitle) continue;
+        const file = store.sessionFile ?? store.sessionPath;
+        const workspace = store.workspace;
+        if (!file || !workspace) continue;
+        let rows = cache.get(workspace);
+        if (!rows) {
+          rows = await invoke<{ path: string; title: string | null }[]>("list_sessions", {
+            workspace,
+            limit: null,
+          }).catch(() => [] as { path: string; title: string | null }[]);
+          cache.set(workspace, rows);
+        }
+        const hit = rows.find((row) => samePath(row.path, file));
+        if (hit?.title) store.sessionTitle = hit.title;
       }
-      const hit = rows.find((row) => samePath(row.path, file));
-      if (hit?.title) store.sessionTitle = hit.title;
+    } finally {
+      this.#hydratingTitles = false;
     }
+  }
+
+  /**
+   * 排一次標題對帳（去抖 400ms）。
+   *
+   * 連開五顆分頁會讓那條 $effect 連續跑很多次，每次 invoke 太浪費；
+   * 而且剛 spawn 的會話要等 pi 回報 `sessionFile` 才找得到標題。
+   */
+  scheduleTitleHydrate(delay = 400): void {
+    if (this.#titleHydrateTimer !== null) return;
+    this.#titleHydrateTimer = setTimeout(() => {
+      this.#titleHydrateTimer = null;
+      void this.hydrateTitles();
+    }, delay);
   }
 
   /** 分頁清單（順序、身分、標題）寫回 settings */
